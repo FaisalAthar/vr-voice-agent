@@ -28,7 +28,7 @@ export function startMock(port) {
       }
       res.end("data: [DONE]\n\n");
     } else if (req.url.endsWith("/audio/transcriptions")) {
-      log.push({ kind: "stt", bytes: body.length, type: req.headers["content-type"] });
+      log.push({ kind: "stt", bytes: body.length, wav: body.includes('filename="speech.wav"') && body.includes("RIFF") });
       res.writeHead(200, { "Content-Type": "application/json" });
       res.end(JSON.stringify({ text: "What if I feel dizzy?" }));
     } else if (req.url.endsWith("/audio/speech")) {
@@ -36,6 +36,15 @@ export function startMock(port) {
       log.push({ kind: "tts", body: j });
       res.writeHead(200, { "Content-Type": "audio/wav" });
       res.end(wav());
+    } else if (req.url.startsWith("/azure/tts")) {
+      log.push({ kind: "azure-tts", ssml: body.toString(), key: req.headers["ocp-apim-subscription-key"], format: req.headers["x-microsoft-outputformat"] });
+      res.writeHead(200, { "Content-Type": "audio/mpeg" });
+      res.end(wav());
+    } else if (req.url.startsWith("/azure/stt")) {
+      const u = new URL(req.url, "http://x");
+      log.push({ kind: "azure-stt", language: u.searchParams.get("language"), type: req.headers["content-type"], bytes: body.length, riff: body.subarray(0, 4).toString() });
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ RecognitionStatus: "Success", DisplayText: "Saya rasa okay." }));
     } else { res.writeHead(404); res.end(); }
   });
   return new Promise(r => srv.listen(port, () => r({ srv, log })));

@@ -45,7 +45,7 @@ export const api = {
   hasServer: () => !!serverUrl(),
   health: async () => (await req("/api/health", { signal: AbortSignal.timeout(6000) })).json(),
   listAgents: async () => (await req("/api/agents")).json(),
-  getAgent: async (id, full = false) => (await req(`/api/agents/${encodeURIComponent(id)}${full ? "?full=1" : ""}`)).json(),
+  getAgent: async (id, full = false, session = 0) => (await req(`/api/agents/${encodeURIComponent(id)}?${full ? "full=1" : `session=${Number(session) || 0}`}`)).json(),
   saveAgent: async (a) => (await req(`/api/agents/${encodeURIComponent(a.id)}`, { method: "PUT", headers: { "Content-Type": "application/json" }, body: JSON.stringify(a) })).json(),
   deleteAgent: async (id) => (await req(`/api/agents/${encodeURIComponent(id)}`, { method: "DELETE" })).json(),
 
@@ -61,15 +61,17 @@ export const api = {
       const d = dec.decode(value, { stream: true });
       text += d; onText && onText(text, d);
     }
-    return { text, used };
+    return { text, used, safety: r.headers.get("X-Safety") === "1" };
   },
-  async stt(blob, language, signal, hint = "") {
-    const q = new URLSearchParams(); if (language) q.set("language", language); if (hint) q.set("prompt", hint);
+  async stt(blob, agentLanguage, signal, hint = "") {
+    const q = new URLSearchParams({ agentLanguage });
+    const l = { en: "en", ms: "ms" }[agentLanguage]; if (l) q.set("language", l);
+    if (hint) q.set("prompt", hint);
     const r = await req(`/api/stt?${q}`, { method: "POST", headers: { "Content-Type": blob.type || "audio/webm" }, body: blob, signal });
     return (await r.json()).text || "";
   },
-  async tts(text, voice, speed, signal) {
-    const r = await req("/api/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, voice, speed }), signal });
+  async tts(text, voice, speed, signal, provider = "server") {
+    const r = await req("/api/tts", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ text, voice, speed, provider }), signal });
     return r.arrayBuffer();
   },
 };

@@ -17,7 +17,9 @@ Quest has no built-in way to show a web page inside a Unity scene, so use a plug
 
 ## 3. Add the script
 
-Copy [`unity/VoiceAgentPanel.cs`](unity/VoiceAgentPanel.cs) into your project, put it on the web view's GameObject, and paste the agent's **headset link** from the builder into `url`. In the builder, tick "Start without the Start button" so the conversation starts when the panel loads.
+Copy [`unity/VoiceAgentPanel.cs`](unity/VoiceAgentPanel.cs) into your project, put it on the web view's GameObject, and paste the agent's **headset link** from the builder into `url`. Links from the builder start by themselves and listen hands-free.
+
+**Five sessions:** call `Open(sessionNumber, gameSummary)` at the end of each game session instead of setting `url`. It opens that session's link, with what happened in the game as context. Listen for the `ended` message to continue the game, and `alert` to call staff.
 
 The script uses `OVRInput` for an optional push-to-talk controller button (Meta XR SDK). If your project uses the XR Interaction Toolkit instead, delete the `pushToTalk` lines and call `Send("talk-start")` / `Send("talk-end")` from your own input action.
 
@@ -42,6 +44,9 @@ The page and Unity can send each other messages, so you can control the conversa
 | `{"type":"talk-start"}` / `{"type":"talk-end"}` | Push-to-talk: listen while a button is held |
 | `{"type":"stop"}` | Stop the agent speaking |
 | `{"type":"restart"}` | Start the conversation over |
+| `{"type":"start"}` | Start, if the link doesn't start by itself |
+| `{"type":"end"}` | End the conversation now (it then reports `ended`) |
+| `{"type":"context","text":"..."}` | What happened in the game, for the agent to refer to (send before the user starts talking) |
 
 **Page → Unity** (`WebView.MessageEmitted`):
 
@@ -53,6 +58,8 @@ The page and Unity can send each other messages, so you can control the conversa
 | `{"type":"agent","text":"..."}` | The agent's full reply |
 | `{"type":"level","value":0.0-1.0}` | About 15 times a second while the agent speaks, for mouth movement |
 | `{"type":"error","message":"..."}` | Something went wrong |
+| `{"type":"ended","reason":"time"\|"unity","session":2,"minutes":5.1}` | The conversation is over: continue the game |
+| `{"type":"alert","reason":"safety","text":"..."}` | The user talked about harming themselves; the fixed safety message was spoken and the page stopped listening. Get staff. |
 
 You can hide the panel and use only these messages with your own UI, but the panel must stay active, because it is what records and plays the audio.
 

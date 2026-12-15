@@ -8,10 +8,17 @@ const S = {
   serverMode: false,      // agent comes from the server (AI on), or from this browser (test mode)
   messages: [],           // [{role, content}] sent to the chat model
   state: "off",           // off | idle | listening | transcribing | thinking | speaking
-  mode: localStorage.getItem("vva.mode") || "tap",
+  mode: ["tap", "hold", "free"].includes(params.get("mode")) ? params.get("mode") : (localStorage.getItem("vva.mode") || "tap"),
   turnCtrl: null,         // AbortController for the current reply
   lastReply: "",
+  session: Number(params.get("session")) || 0,   // which game session this reflection follows
+  gameContext: (params.get("context") || "").slice(0, 1500),  // what the game recorded (from the link or from Unity)
+  startedAt: 0,
+  ended: false,
+  missed: 0,              // hands-free: listens in a row with nothing heard
 };
+// For testing only: &limit=0.5 overrides the time limit (minutes)
+const LIMIT_OVERRIDE = params.has("limit") ? Number(params.get("limit")) : null;
 const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
 
 /* ---------------- Unity bridge (Vuplex 3D WebView) ----------------
@@ -31,27 +38,36 @@ function fromUnity(data) {
   else if (m.type === "talk-end") { if (S.state === "listening") rec.stop(true); }
   else if (m.type === "stop") interrupt();
   else if (m.type === "restart") restart();
+  else if (m.type === "start") { if (S.state === "off" && S.agent) start(); }
+  else if (m.type === "end") endConversation("unity");
+  else if (m.type === "context") S.gameContext = String(m.text || "").slice(0, 1500);
 }
 function hookVuplex() { if (window.vuplex && !hookVuplex.done) { hookVuplex.done = true; window.vuplex.addEventListener("message", e => fromUnity(e.data)); toUnity({ type: "ready" }); } }
 hookVuplex(); window.addEventListener("vuplexready", hookVuplex);
 window.addEventListener("message", e => { if (e.source !== window && e.data && e.data.target === "vr-voice-agent") fromUnity(e.data); });
 
 /* ---------------- UI helpers ---------------- */
-const LABEL = { off: "Not started", idle: "Ready", listening: "Listening", transcribing: "Hearing you…", thinking: "Thinking…", speaking: "Speaking" };
+const LABELS = {
+  en: { off: "Not started", idle: "Ready", listening: "Listening", transcribing: "Hearing you…", thinking: "Thinking…", speaking: "Speaking", ended: "Finished" },
+  ms: { off: "Belum mula", idle: "Sedia", listening: "Mendengar", transcribing: "Sedang dengar…", thinking: "Sedang fikir…", speaking: "Bercakap", ended: "Selesai" },
+};
+const ms = () => S.agent && S.agent.language !== "en";
 function setState(st, hint) {
   S.state = st;
-  $("#status").className = "pill " + st; $("#status").textContent = LABEL[st];
+  $("#status").className = "pill " + st; $("#status").textContent = LABELS[ms() ? "ms" : "en"][st];
   $("#talkBtn").className = "talk " + st;
   $("#talkIcon").textContent = st === "speaking" ? "✋" : st === "thinking" || st === "transcribing" ? "⏳" : "🎤";
   $("#hint").textContent = hint ?? defaultHint();
   toUnity({ type: "state", state: st });
 }
 function defaultHint() {
-  const st = S.state, ms = S.agent?.language === "ms";
+  const st = S.state, ms = S.agent && S.agent.language !== "en";
   if (st === "listening") return S.mode === "hold" ? (ms ? "Lepaskan bila selesai" : "Release when you're done") : (ms ? "Bercakap… saya akan berhenti mendengar bila anda diam" : "Speak… I'll stop listening when you pause");
   if (st === "speaking") return ms ? "Tekan untuk mencelah" : "Tap to interrupt";
   if (st === "thinking" || st === "transcribing") return "";
+  if (st === "ended") return "";
   if (S.mode === "hold") return ms ? "Tekan dan tahan untuk bercakap" : "Press and hold to talk";
+  if (S.mode === "free") return ms ? "Bercakap bila-bila masa" : "Just speak when you're ready";
   return ms ? "Tekan untuk bercakap" : "Tap to talk";
 }
 function addMsg(cls, text) {
@@ -86,11 +102,11 @@ class Speaker {
     signal.addEventListener("abort", () => this.wake && this.wake(), { once: true });
     this.done = this.run();
   }
-  useServer() { return S.serverMode && this.agent.voice.provider === "server"; }
+  useServer() { return S.serverMode && this.agent.voice.provider !== "browser"; }
   enqueue(text) {
     const t = speakable(text); if (!t) return;
     const item = { text: t };
-    if (this.useServer()) item.audio = api.tts(t, this.agent.voice.name, this.agent.voice.speed, this.signal).catch(e => e);
+    if (this.useServer()) item.audio = api.tts(t, this.agent.voice.name, this.agent.voice.speed, this.signal, this.agent.voice.provider).catch(e => e);
     this.items.push(item); this.wake && this.wake();
   }
   finish() { this.closed = true; this.wake && this.wake(); }
@@ -154,27 +170,48 @@ const rec = {
   async ensureMic() {
     if (this.stream) return;
     if (!navigator.mediaDevices?.getUserMedia) throw new Error("This browser can't use the microphone here (the page must be on https)");
-    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    this.stream = await navigator.mediaDevices.getUserMedia({ audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     const ctx = audioCtx();
-    this.an = ctx.createAnalyser(); this.an.fftSize = 1024;
-    ctx.createMediaStreamSource(this.stream).connect(this.an);
+    const src = ctx.createMediaStreamSource(this.stream);
+    this.an = ctx.createAnalyser(); this.an.fftSize = 1024; src.connect(this.an);
     this.buf = new Float32Array(this.an.fftSize);
     this.floor = 0.01;
+    // Raw samples for a WAV file: every speech-to-text service accepts WAV.
+    const code = `class R extends AudioWorkletProcessor { process(i) { const c = i[0] && i[0][0]; if (c) this.port.postMessage(c.slice(0)); return true; } } registerProcessor("vva-rec", R);`;
+    await ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([code], { type: "text/javascript" })));
+    const node = new AudioWorkletNode(ctx, "vva-rec");
+    const mute = ctx.createGain(); mute.gain.value = 0;
+    src.connect(node); node.connect(mute); mute.connect(ctx.destination);
+    this.pcm = null;
+    node.port.onmessage = e => { if (this.pcm) this.pcm.push(e.data); };
   },
   level() { this.an.getFloatTimeDomainData(this.buf); let s = 0; for (const v of this.buf) s += v * v; return Math.sqrt(s / this.buf.length); },
-  mime() {
-    for (const t of ["audio/webm;codecs=opus", "audio/webm", "audio/ogg;codecs=opus", "audio/mp4"]) if (window.MediaRecorder && MediaRecorder.isTypeSupported(t)) return t;
-    return "";
+  /* 16 kHz, 16-bit mono WAV from the recorded samples. */
+  wav(chunks, rate) {
+    const n = chunks.reduce((t, c) => t + c.length, 0), all = new Float32Array(n);
+    let o = 0; for (const c of chunks) { all.set(c, o); o += c.length; }
+    const out = 16000, ratio = rate / out, len = Math.floor(n / ratio);
+    const v = new DataView(new ArrayBuffer(44 + len * 2));
+    const str = (p, t) => { for (let i = 0; i < t.length; i++) v.setUint8(p + i, t.charCodeAt(i)); };
+    str(0, "RIFF"); v.setUint32(4, 36 + len * 2, true); str(8, "WAVEfmt "); v.setUint32(16, 16, true); v.setUint16(20, 1, true); v.setUint16(22, 1, true);
+    v.setUint32(24, out, true); v.setUint32(28, out * 2, true); v.setUint16(32, 2, true); v.setUint16(34, 16, true); str(36, "data"); v.setUint32(40, len * 2, true);
+    for (let i = 0; i < len; i++) {
+      const a = Math.floor(i * ratio), b = Math.min(n, Math.floor((i + 1) * ratio)); let s = 0;
+      for (let j = a; j < b; j++) s += all[j];
+      const x = Math.max(-1, Math.min(1, s / Math.max(1, b - a)));
+      v.setInt16(44 + i * 2, x < 0 ? x * 0x8000 : x * 0x7fff, true);
+    }
+    return new Blob([v.buffer], { type: "audio/wav" });
   },
-  /* Records one utterance. Resolves with a Blob, or null if nothing was said. */
+  /* Records one utterance. Resolves with a WAV Blob, or null if nothing was said. */
   record(how) {
-    return new Promise((resolve, reject) => {
-      const mt = this.mime();
-      try { this.mr = new MediaRecorder(this.stream, mt ? { mimeType: mt } : {}); } catch (e) { return reject(e); }
-      this.chunks = []; this.heard = false; this.cancelled = false;
-      this.mr.ondataavailable = e => e.data.size && this.chunks.push(e.data);
-      this.mr.onstop = () => { clearInterval(this.timer); const b = new Blob(this.chunks, { type: this.mr.mimeType || mt || "audio/webm" }); resolve(this.heard && !this.cancelled ? b : null); };
-      this.mr.start(250);
+    return new Promise(resolve => {
+      this.pcm = []; this.heard = false; this.cancelled = false;
+      this.finish = (send) => {
+        clearInterval(this.timer); this.finish = null;
+        const chunks = this.pcm; this.pcm = null;
+        resolve(send && this.heard && !this.cancelled ? this.wav(chunks, audioCtx().sampleRate) : null);
+      };
       const t0 = performance.now(); let loudMs = 0, quietMs = 0, last = t0;
       const ring = $("#ring");
       this.timer = setInterval(() => {
@@ -186,18 +223,17 @@ const rec = {
         if (lv > thr) { loudMs += dt; quietMs = 0; if (loudMs > 160) this.heard = true; }
         else { quietMs += dt; loudMs = Math.max(0, loudMs - dt / 2); }
         // holding the button is a clear signal: send what was recorded (unless it was a brief tap)
-        if (how === "hold") { if (now - t0 > 450) this.heard = true; if (now - t0 > 60000) this.stop(true); return; }
+        if (how === "hold") { if (now - t0 > 450) this.heard = true; if (now - t0 > 55000) this.stop(true); return; }
         if (this.heard && quietMs > 1300) this.stop(true);
         else if (!this.heard && now - t0 > 9000) this.stop(false);
-        else if (now - t0 > 30000) this.stop(true);
+        else if (now - t0 > 55000) this.stop(true);   // Azure accepts up to 60 s
       }, 50);
     });
   },
   stop(send) {
     if (this.recog) { if (send) this.recog.stop(); else this.recog.abort(); return; }
-    if (!this.mr || this.mr.state === "inactive") return;
     if (!send) this.cancelled = true;
-    this.mr.stop();
+    if (this.finish) this.finish(send);
   },
   /* Test mode on desktop Chrome/Edge/Safari: the browser's own speech recognition. */
   browserRecognize() {
@@ -215,7 +251,7 @@ const rec = {
 
 /* ---------------- conversation ---------------- */
 async function listen(how = S.mode) {
-  if (S.state !== "idle") return;
+  if (S.state !== "idle" || S.ended) return;
   setState("listening");
   let text = "";
   try {
@@ -223,9 +259,16 @@ async function listen(how = S.mode) {
       await rec.ensureMic();
       const blob = await rec.record(how);
       $("#ring").style.transform = "";
-      if (!blob) { setState("idle", S.agent.language === "ms" ? "Saya tidak dengar apa-apa. Tekan untuk cuba lagi." : "I didn't hear anything. Tap to try again."); return; }
+      if (!blob) {
+        if (S.ended) return;
+        // hands-free: keep listening a couple of times before waiting for a tap
+        if (how === "free" || (S.mode === "free" && how !== "hold")) { if (++S.missed < 3) { setState("idle"); return listen("free"); } }
+        S.missed = 0;
+        setState("idle", ms() ? "Saya tidak dengar apa-apa. Tekan untuk cuba lagi." : "I didn't hear anything. Tap to try again."); return;
+      }
+      S.missed = 0;
       setState("transcribing");
-      text = (await api.stt(blob, LANGUAGES[S.agent.language].stt, undefined, S.agent.name)).trim();
+      text = (await api.stt(blob, S.agent.language, undefined, [S.agent.name, S.agent.sttHint].filter(Boolean).join(", "))).trim();
     } else if (SR) {
       text = (await rec.browserRecognize()).trim();
     } else {
@@ -238,7 +281,8 @@ async function listen(how = S.mode) {
     toast(e.name === "NotAllowedError" ? "Microphone permission was refused. Allow the microphone and try again." : e.message);
     return;
   }
-  if (!text) { setState("idle", S.agent.language === "ms" ? "Maaf, saya tidak dapat tangkap. Cuba lagi." : "Sorry, I didn't catch that. Try again."); return; }
+  if (S.ended) return;
+  if (!text) { setState("idle", ms() ? "Maaf, saya tidak dapat tangkap. Cuba lagi." : "Sorry, I didn't catch that. Try again."); if (S.mode === "free") setTimeout(() => listen("free"), 1200); return; }
   await turn(text);
 }
 
@@ -250,14 +294,17 @@ async function turn(userText) {
   setState("thinking");
   const sp = new Speaker(S.agent, ctrl.signal);
   const bubble = addMsg("agent", "…");
-  let full = "", pend = "";
+  let full = "", pend = "", safety = false;
+  const ph = phase();
   try {
     if (S.serverMode) {
-      const r = await api.chat({ agentId: S.agent.id, messages: S.messages }, (txt, d) => {
+      const body = { agentId: S.agent.id, messages: S.messages, session: S.session, gameContext: S.gameContext, phase: ph, elapsedMin: elapsedMin() };
+      const r = await api.chat(body, (txt, d) => {
         full = txt; bubble.textContent = speakable(txt) || "…"; $("#log").scrollTop = $("#log").scrollHeight;
         pend += d; const [ss, rest] = takeSentences(pend); pend = rest; ss.forEach(s => sp.enqueue(s));
       }, ctrl.signal);
-      full = r.text;
+      full = r.text; safety = r.safety;
+      if (safety) toUnity({ type: "alert", reason: "safety", text: userText });  // staff should step in
     } else {
       full = testModeReply(S.agent, userText);
       bubble.textContent = full; pend = full;
@@ -283,20 +330,50 @@ async function turn(userText) {
     toUnity({ type: "agent", text: clean });
   }
   if (S.turnCtrl === ctrl) S.turnCtrl = null;
+  if (safety) { setState("idle"); return; } // let staff step in: no automatic listening
+  if (!ctrl.signal.aborted && ph === "final") return endConversation("time");
   if (S.state !== "listening") setState("idle");
-  if (!ctrl.signal.aborted && S.mode === "free") setTimeout(() => S.state === "idle" && listen("tap"), 350);
+  if (!ctrl.signal.aborted && S.mode === "free") setTimeout(() => S.state === "idle" && listen("free"), 350);
+}
+
+/* ---------------- time limit and ending ---------------- */
+function limitMin() { return LIMIT_OVERRIDE ?? (S.agent ? S.agent.conversation.timeLimitMin : 0); }
+function elapsedMin() { return S.startedAt ? (Date.now() - S.startedAt) / 60000 : 0; }
+function phase() {
+  const L = limitMin(); if (!L) return "normal";
+  const e = elapsedMin();
+  return e >= L ? "final" : e >= L * 0.8 ? "wrap" : "normal";
+}
+setInterval(() => { // safety net: end if well over time and nothing is happening
+  const L = limitMin();
+  if (L && !S.ended && S.startedAt && elapsedMin() > L + 1.5 && (S.state === "idle" || S.state === "listening")) endConversation("time");
+}, 5000);
+
+function endConversation(reason) {
+  if (S.ended || !S.agent) return;
+  S.ended = true;
+  if (S.turnCtrl) { S.turnCtrl.abort(); S.turnCtrl = null; }
+  try { speechSynthesis.cancel(); } catch {}
+  if (S.state === "listening") rec.stop(false);
+  setState("ended");
+  toUnity({ type: "ended", reason, session: S.session, minutes: Math.round(elapsedMin() * 10) / 10 });
+  $("#endTitle").textContent = ms() ? "Terima kasih" : "Thank you";
+  $("#endText").textContent = ms() ? "Sesi refleksi ini sudah selesai." : "This reflection is finished.";
+  $("#endOv").classList.remove("hidden");
+  // Shared clinic headsets: clear the conversation so the next person can't read it.
+  setTimeout(() => { $("#log").innerHTML = ""; S.messages = []; S.lastReply = ""; }, 4000);
 }
 
 function interrupt() {
   if (S.turnCtrl) { S.turnCtrl.abort(); S.turnCtrl = null; }
   try { speechSynthesis.cancel(); } catch {}
   if (S.state === "listening") rec.stop(false);
-  if (S.state !== "off") setState("idle");
+  if (S.state !== "off" && S.state !== "ended") setState("idle");
 }
 
 async function sayGreeting() {
   const g = S.agent.greeting && S.agent.greeting.trim();
-  if (!g) { setState("idle"); if (S.mode === "free") listen("tap"); return; }
+  if (!g) { setState("idle"); if (S.mode === "free") listen("free"); return; }
   const ctrl = new AbortController(); S.turnCtrl = ctrl;
   addMsg("agent", g); S.messages.push({ role: "assistant", content: g }); S.lastReply = g;
   toUnity({ type: "agent", text: g });
@@ -304,23 +381,28 @@ async function sayGreeting() {
   takeSentences(g + " ", 1)[0].forEach(s => sp.enqueue(s)); sp.finish();
   await sp.done;
   if (S.turnCtrl === ctrl) S.turnCtrl = null;
+  if (S.ended) return;
   if (S.state !== "listening") setState("idle");
-  if (!ctrl.signal.aborted && S.mode === "free") listen("tap");
+  if (!ctrl.signal.aborted && S.mode === "free") listen("free");
 }
 
 function restart() {
   interrupt();
+  S.ended = false; S.startedAt = Date.now(); S.missed = 0;
+  $("#endOv").classList.add("hidden");
   S.messages = []; $("#log").innerHTML = "";
-  addMsg("sys", S.agent.language === "ms" ? "Perbualan baharu" : "New conversation");
+  setState("idle");
+  addMsg("sys", ms() ? "Perbualan baharu" : "New conversation");
   sayGreeting();
 }
 
 function onTalkTap() {
-  if (S.state === "off") return;
+  if (S.state === "off" || S.state === "ended") return;
   if (S.state === "listening") { rec.stop(true); return; }
   if (S.state === "speaking" || S.state === "thinking") { interrupt(); listen(S.mode === "hold" ? "tap" : S.mode); return; }
   if (S.state === "idle") listen(S.mode === "hold" ? "tap" : S.mode);
 }
+$("#endRestart").onclick = () => restart();
 
 /* ---------------- wiring ---------------- */
 const talk = $("#talkBtn");
@@ -343,7 +425,7 @@ $("#replayBtn").onclick = async () => {
   takeSentences(S.lastReply + " ", 1)[0].forEach(s => sp.enqueue(s)); sp.finish();
   await sp.done; if (S.turnCtrl === ctrl) S.turnCtrl = null; if (S.state === "speaking") setState("idle");
 };
-$("#restartBtn").onclick = () => S.agent && S.state !== "off" && restart();
+$("#restartBtn").onclick = () => S.agent && S.state !== "off" && (S.ended || confirm(ms() ? "Mula semula perbualan?" : "Start the conversation over?")) && restart();
 $("#kbBtn").onclick = () => { $("#typeRow").classList.toggle("hidden"); $("#typeIn").focus(); };
 const sendTyped = () => {
   const v = $("#typeIn").value.trim(); if (!v || S.state === "off") return;
@@ -375,15 +457,18 @@ function showAgent(a) {
   document.title = a.name || "Voice agent";
   document.documentElement.lang = a.language === "ms" ? "ms" : "en";
   $("#name").textContent = a.name || "Voice agent";
-  $("#role").textContent = a.role || "";
-  const ms = a.language === "ms";
-  $("#startBody").innerHTML = `<h2>${esc(a.name || "Voice agent")}</h2><p>${esc(a.role || "")}</p>
+  const ms = a.language !== "en";
+  const sess = a.session ? `${ms ? "Sesi" : "Session"} ${a.session}${a.sessionTitle ? ": " + a.sessionTitle : ""}` : "";
+  $("#role").textContent = sess || a.role || "";
+  $("#startBody").innerHTML = `<h2>${esc(a.name || "Voice agent")}</h2><p>${esc(sess || a.role || "")}</p>
     ${S.serverMode ? "" : `<p>⚠️ ${ms ? "Mod ujian: tiada pelayan, jadi tiada AI." : "Test mode: no server is connected, so replies come straight from the knowledge bank, not the AI."}</p>`}
     <button class="big" id="goBtn">${ms ? "Mula perbualan" : "Start conversation"}</button>`;
   $("#goBtn").onclick = start;
   if (params.get("autostart") === "1") start();
 }
 async function start() {
+  if (S.startedAt) return;
+  S.startedAt = Date.now();
   audioCtx();
   if (S.serverMode) { try { await rec.ensureMic(); } catch (e) { toast(e.name === "NotAllowedError" ? "Microphone permission was refused. You can still type." : e.message); } }
   $("#startOv").classList.add("hidden");
@@ -403,13 +488,15 @@ async function boot() {
     if (serverUrl()) {
       S.serverMode = true;
       if (!id) return chooser(await api.listAgents());
-      showAgent(normalizeAgent(await api.getAgent(id)));
+      showAgent(normalizeAgent(await api.getAgent(id, false, S.session)));
     } else {
       S.serverMode = false;
       const list = await local.list();
       if (!id) return chooser(list, "Test mode: these agents are saved in this browser. Connect a server in ⚙️ Settings to use the AI.");
       const a = await local.get(id);
       if (!a) return chooser(list, `No agent "${esc(id)}" in this browser.`);
+      const n = S.session >= 1 && S.session <= a.sessions.length ? S.session : 0;
+      if (n) { a.session = n; a.sessionTitle = a.sessions[n - 1].title; if (a.sessions[n - 1].greeting.trim()) a.greeting = a.sessions[n - 1].greeting; }
       showAgent(a);
     }
   } catch (e) {

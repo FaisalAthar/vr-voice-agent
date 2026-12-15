@@ -1,5 +1,5 @@
 /* The context builder: make and edit agents. */
-import { APP_VERSION, LANGUAGES, REPLY_LENGTHS, VOICE_SUGGESTIONS, defaultAgent, normalizeAgent, newId, knowledgeChars, buildSystemPrompt, speakable } from "../shared/agent.js";
+import { APP_VERSION, LANGUAGES, REPLY_LENGTHS, VOICE_PROVIDERS, suggestedVoices, safetyMessage, defaultAgent, normalizeAgent, newId, knowledgeChars, buildSystemPrompt, speakable } from "../shared/agent.js";
 import { api, local, getSettings, saveSettings, serverUrl, testModeReply, esc, $, $$, pagesBase } from "./common.js";
 
 const B = { list: [], draft: null, savedJSON: "", isNew: true, server: false, health: null, chat: [], lastQuery: "" };
@@ -76,9 +76,21 @@ function fill() {
   const a = B.draft;
   $$("[data-k]").forEach(el => el.value = a[el.dataset.k] ?? "");
   $("#langOpts").innerHTML = Object.entries(LANGUAGES).map(([k, v]) => `<label class="opt"><input type="radio" name="lang" value="${k}" ${a.language === k ? "checked" : ""}><span>${esc(v.label)}</span></label>`).join("");
-  $$("input[name=lang]").forEach(r => r.onchange = () => { a.language = r.value; voiceSuggestions(); changed(); });
+  $$("input[name=lang]").forEach(r => r.onchange = () => { a.language = r.value; voiceSuggestions(); safetyNote(); changed(); });
   $$("input[name=kmode]").forEach(r => { r.checked = r.value === a.knowledgeMode; r.onchange = () => { a.knowledgeMode = r.value; changed(); }; });
-  $$("input[name=vprov]").forEach(r => { r.checked = r.value === a.voice.provider; r.onchange = () => { a.voice.provider = r.value; voiceBoxes(); changed(); }; });
+  $("#vprovOpts").innerHTML = Object.entries(VOICE_PROVIDERS).map(([k, v]) => `<label class="opt"><input type="radio" name="vprov" value="${k}" ${a.voice.provider === k ? "checked" : ""}><span>${esc(v.label)}<small>${esc(v.note)}</small></span></label>`).join("");
+  $$("input[name=vprov]").forEach(r => r.onchange = () => {
+    a.voice.provider = r.value;
+    // pick a sensible voice when switching between Azure and a speech server
+    const isAzure = /^[a-z]{2}-[A-Z]{2}-/.test(a.voice.name);
+    if (r.value === "azure" && !isAzure) a.voice.name = a.language === "en" ? "en-US-AvaMultilingualNeural" : "ms-MY-YasminNeural";
+    if (r.value === "server" && isAzure) a.voice.name = "af_heart";
+    $("#f-vname").value = a.voice.name;
+    voiceBoxes(); voiceSuggestions(); changed();
+  });
+  $("#f-limit").value = a.conversation.timeLimitMin;
+  $("#f-closing").value = a.conversation.closingLine;
+  renderSessions(); safetyNote();
   $("#f-vname").value = a.voice.name;
   $("#f-speed").value = a.voice.speed; $("#o-speed").textContent = Number(a.voice.speed).toFixed(2) + "×";
   $("#f-temp").value = a.model.temperature; $("#o-temp").textContent = Number(a.model.temperature).toFixed(2);
@@ -101,12 +113,45 @@ $("#f-model").addEventListener("input", e => { B.draft.model.name = e.target.val
 $("#f-bvoice").addEventListener("change", e => { B.draft.voice.browserVoice = e.target.value; changed(); });
 
 function voiceSuggestions() {
-  const l = B.draft.language;
-  const names = l === "ms" ? VOICE_SUGGESTIONS.ms : l === "both" ? [...VOICE_SUGGESTIONS.ms, ...VOICE_SUGGESTIONS.en] : VOICE_SUGGESTIONS.en;
-  $("#voiceList").innerHTML = names.map(n => `<option value="${n}">`).join("");
+  $("#voiceList").innerHTML = suggestedVoices(B.draft.voice.provider, B.draft.language).map(n => `<option value="${n}">`).join("");
 }
+function safetyNote() {
+  $("#safetyDefault").textContent = "Built-in message: \u201C" + safetyMessage({ ...B.draft, safetyMessage: "" }) + "\u201D";
+}
+$("#f-limit").addEventListener("input", e => { B.draft.conversation.timeLimitMin = Math.max(0, Number(e.target.value) || 0); changed(); });
+$("#f-closing").addEventListener("input", e => { B.draft.conversation.closingLine = e.target.value; changed(); });
+
+/* ---------------- sessions ---------------- */
+function renderSessions() {
+  const ss = B.draft.sessions;
+  $("#sessList").innerHTML = ss.map((x, i) => `
+    <div class="sess" data-i="${i}">
+      <div class="top"><b>Session ${i + 1}</b><input data-f="title" value="${esc(x.title)}" placeholder="Title, e.g. Recognising your triggers">
+        <button class="small" data-act="up" title="Move up" ${i ? "" : "disabled"}>↑</button><button class="small danger" data-act="del" title="Remove">✕</button></div>
+      <label class="l">What happened in this session <span>what the user did or learned in the game</span></label>
+      <textarea data-f="context" placeholder="e.g. The player was at a party where friends offered a vape, and practised saying no.">${esc(x.context)}</textarea>
+      <label class="l">What to reflect on</label>
+      <textarea data-f="focus" placeholder="e.g. How it felt to say no; one situation this week where they might be offered a vape.">${esc(x.focus)}</textarea>
+      <label class="l">Opening line <span>empty = the agent's general opening line</span></label>
+      <input data-f="greeting" value="${esc(x.greeting)}" placeholder="e.g. Hai, apa khabar? Macam mana sesi ${i + 1} tadi?">
+    </div>`).join("");
+  $$(".sess").forEach(el => {
+    const i = Number(el.dataset.i);
+    $$("[data-f]", el).forEach(f => f.oninput = () => { ss[i][f.dataset.f] = f.value; changed(); if (f.dataset.f === "title") sessionOptions(); });
+    el.querySelector("[data-act=del]").onclick = () => { if ((ss[i].context + ss[i].focus).length > 40 && !confirm(`Remove session ${i + 1}?`)) return; ss.splice(i, 1); renderSessions(); changed(); };
+    el.querySelector("[data-act=up]").onclick = () => { [ss[i - 1], ss[i]] = [ss[i], ss[i - 1]]; renderSessions(); changed(); };
+  });
+  sessionOptions();
+}
+$("#addSessBtn").onclick = () => { B.draft.sessions.push({ title: "", context: "", focus: "", greeting: "" }); renderSessions(); changed(); $$(".sess input[data-f=title]").pop()?.focus(); };
+function sessionOptions() {
+  const sel = $("#chatSession"), keep = sel.value;
+  sel.innerHTML = `<option value="0">No session</option>` + B.draft.sessions.map((x, i) => `<option value="${i + 1}">Session ${i + 1}${x.title ? ": " + esc(x.title) : ""}</option>`).join("");
+  sel.value = [...sel.options].some(o => o.value === keep) ? keep : (B.draft.sessions.length ? "1" : "0");
+}
+
 function voiceBoxes() {
-  $("#serverVoiceBox").classList.toggle("hidden", B.draft.voice.provider !== "server");
+  $("#serverVoiceBox").classList.toggle("hidden", B.draft.voice.provider === "browser");
   $("#browserVoiceBox").classList.toggle("hidden", B.draft.voice.provider !== "browser");
 }
 function browserVoices() {
@@ -122,7 +167,8 @@ function changed() {
   clearTimeout(promptT); promptT = setTimeout(renderPrompt, 250);
   updateLink();
 }
-function renderPrompt() { if (B.draft) $("#promptOut").textContent = buildSystemPrompt(B.draft, B.lastQuery).prompt; }
+function testOpts() { return { session: Number($("#chatSession").value) || 0, phase: $("#chatPhase").value, elapsedMin: $("#chatPhase").value === "normal" ? 1 : B.draft.conversation.timeLimitMin || 5, gameContext: $("#chatCtx").value.trim() }; }
+function renderPrompt() { if (B.draft) $("#promptOut").textContent = buildSystemPrompt(B.draft, B.lastQuery, null, testOpts()).prompt; }
 
 /* ---------------- knowledge bank ---------------- */
 function renderKnowledge() {
@@ -246,32 +292,42 @@ $("#importFile").onchange = async e => {
   } catch (err) { toast("That file isn't an agent file: " + err.message, true); }
 };
 
-/* ---------------- headset link ---------------- */
-function updateLink() {
-  if (!B.draft || B.isNew) { $("#linkOut").value = "Save the agent to get its link"; $("#copyBtn").disabled = $("#openBtn").disabled = true; return; }
+/* ---------------- headset links ---------------- */
+function linkFor(session) {
   const u = new URL(pagesBase() + "talk.html");
   u.searchParams.set("agent", B.draft.id);
+  if (session) u.searchParams.set("session", session);
   const s = getSettings(), srv = serverUrl();
   if (srv && srv !== location.origin) u.searchParams.set("server", srv);
   if ($("#linkKey").checked && s.accessKey) u.searchParams.set("key", s.accessKey);
   if ($("#linkAuto").checked) u.searchParams.set("autostart", "1");
-  $("#linkOut").value = u.toString();
-  $("#copyBtn").disabled = $("#openBtn").disabled = false;
+  if ($("#linkFree").checked) u.searchParams.set("mode", "free");
+  return u.toString();
 }
-$("#linkKey").onchange = updateLink; $("#linkAuto").onchange = updateLink;
-$("#copyBtn").onclick = async () => { try { await navigator.clipboard.writeText($("#linkOut").value); toast("Link copied"); } catch { $("#linkOut").select(); document.execCommand("copy"); toast("Link copied"); } };
-$("#openBtn").onclick = () => { if (dirty()) toast("Note: the link uses the saved version. Save to include your changes."); window.open($("#linkOut").value, "_blank"); };
+function updateLink() {
+  const box = $("#linkList");
+  if (!B.draft || B.isNew) { box.innerHTML = `<p class="note">Save the agent to get its links.</p>`; return; }
+  const saved = JSON.parse(B.savedJSON || "{}");
+  const n = (saved.sessions || []).length;
+  const rows = n ? saved.sessions.map((x, i) => ({ label: `Session ${i + 1}${x.title ? ": " + x.title : ""}`, url: linkFor(i + 1) })) : [{ label: "", url: linkFor(0) }];
+  box.innerHTML = rows.map((r, i) => `<div class="linkRow">${r.label ? `<div class="lbl">${esc(r.label)}</div>` : ""}<div class="linkBox"><input readonly value="${esc(r.url)}"><button class="small" data-copy="${i}">Copy</button><button class="small" data-open="${i}">Open</button></div></div>`).join("") +
+    (dirty() && JSON.stringify(B.draft.sessions) !== JSON.stringify(saved.sessions || []) ? `<p class="note warnTxt">Sessions changed: save to update these links.</p>` : "");
+  $$("[data-copy]", box).forEach(b => b.onclick = async () => { const v = rows[b.dataset.copy].url; try { await navigator.clipboard.writeText(v); } catch { const t = b.previousElementSibling; t.select(); document.execCommand("copy"); } toast("Link copied"); });
+  $$("[data-open]", box).forEach(b => b.onclick = () => { if (dirty()) toast("Note: the link uses the saved version. Save to include your changes."); window.open(rows[b.dataset.open].url, "_blank"); });
+}
+$("#linkKey").onchange = updateLink; $("#linkAuto").onchange = updateLink; $("#linkFree").onchange = updateLink;
 
 /* ---------------- voice preview ---------------- */
 $("#previewBtn").onclick = async () => {
   const a = B.draft;
-  const text = speakable(a.greeting) || (a.language === "ms" ? `Hai, saya ${a.name || "pembantu anda"}.` : `Hi, I'm ${a.name || "your assistant"}.`);
+  const sess = a.sessions[(Number($("#chatSession").value) || 0) - 1];
+  const text = speakable((sess && sess.greeting) || a.greeting) || (a.language !== "en" ? `Hai, saya ${a.name || "pembantu anda"}.` : `Hi, I'm ${a.name || "your assistant"}.`);
   $("#previewNote").textContent = "";
   try {
-    if (a.voice.provider === "server") {
-      if (!B.server) throw new Error("connect a server to hear server voices, or choose the browser voice");
+    if (a.voice.provider !== "browser") {
+      if (!B.server) throw new Error("connect a server to hear Azure or speech-server voices, or choose the browser voice");
       $("#previewNote").textContent = "Generating…";
-      const buf = await api.tts(text.slice(0, 300), a.voice.name, a.voice.speed);
+      const buf = await api.tts(text.slice(0, 300), a.voice.name, a.voice.speed, undefined, a.voice.provider);
       const au = new Audio(URL.createObjectURL(new Blob([buf])));
       await au.play(); $("#previewNote").textContent = "";
     } else {
@@ -279,7 +335,7 @@ $("#previewBtn").onclick = async () => {
       speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
       const v = speechSynthesis.getVoices();
-      u.voice = v.find(x => x.name === a.voice.browserVoice) || v.find(x => x.lang.startsWith(a.language === "ms" ? "ms" : "en")) || null;
+      u.voice = v.find(x => x.name === a.voice.browserVoice) || v.find(x => x.lang.startsWith(a.language !== "en" ? "ms" : "en")) || null;
       u.rate = a.voice.speed; speechSynthesis.speak(u);
       $("#previewNote").textContent = "Browser voices differ on each device, including the headset.";
     }
@@ -289,12 +345,17 @@ $("#previewBtn").onclick = async () => {
 /* ---------------- text test chat ---------------- */
 function resetChat() {
   B.chat = []; $("#chatLog").innerHTML = "";
-  if (B.draft.greeting.trim()) { B.chat.push({ role: "assistant", content: B.draft.greeting.trim() }); chatMsg("agent", B.draft.greeting.trim()); }
+  const sess = B.draft.sessions[(Number($("#chatSession").value) || 0) - 1];
+  const g = ((sess && sess.greeting.trim()) || B.draft.greeting).trim();
+  if (g) { B.chat.push({ role: "assistant", content: g }); chatMsg("agent", g); }
   else chatMsg("sys", "Ask a question to test the agent.");
   renderPrompt();
 }
 function chatMsg(cls, text) { const d = document.createElement("div"); d.className = "cm " + cls; d.textContent = text; $("#chatLog").append(d); $("#chatLog").scrollTop = 1e9; return d; }
 $("#chatReset").onclick = resetChat;
+$("#chatSession").onchange = resetChat;
+$("#chatPhase").onchange = renderPrompt;
+$("#chatCtx").addEventListener("input", () => { clearTimeout(promptT); promptT = setTimeout(renderPrompt, 250); });
 $("#chatIn").addEventListener("keydown", e => { if (e.key === "Enter") $("#chatSend").click(); });
 $("#chatSend").onclick = async () => {
   const q = $("#chatIn").value.trim(); if (!q) return;
@@ -304,7 +365,7 @@ $("#chatSend").onclick = async () => {
   $("#chatSend").disabled = true;
   try {
     let text, used = [];
-    if (B.server) ({ text, used } = await api.chat({ agent: clean(B.draft), messages: B.chat }, t => { d.textContent = speakable(t) || "…"; $("#chatLog").scrollTop = 1e9; }));
+    if (B.server) ({ text, used } = await api.chat({ agent: clean(B.draft), messages: B.chat, ...testOpts() }, t => { d.textContent = speakable(t) || "…"; $("#chatLog").scrollTop = 1e9; }));
     else text = testModeReply(B.draft, q);
     text = speakable(text);
     d.textContent = text || "(no reply)";

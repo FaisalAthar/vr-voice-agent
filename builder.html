@@ -63,6 +63,13 @@ label.l span{font-weight:400;color:var(--muted)}
 .footer{position:sticky;bottom:0;background:linear-gradient(transparent,var(--bg) 30%);padding:14px 0 10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
 .footer .msg{color:var(--muted);font-size:13px;margin-left:6px}
 .linkBox{display:flex;gap:6px}
+.sess{border:1px solid var(--line);border-radius:10px;padding:10px 12px;margin:10px 0;background:#fbfcfe}
+.sess .top{display:flex;align-items:center;gap:8px}
+.sess .top b{white-space:nowrap}
+.sess .top input{flex:1}
+.sess textarea{min-height:54px}
+.linkRow{margin:8px 0}
+.linkRow .lbl{font-size:13px;font-weight:600;margin-bottom:3px}
 .linkBox input{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
 #chatLog{height:340px;overflow-y:auto;border:1px solid var(--line);border-radius:10px;padding:10px;background:#fbfcfe;display:flex;flex-direction:column;gap:8px}
 .cm{padding:8px 11px;border-radius:11px;max-width:90%;white-space:pre-wrap}
@@ -115,6 +122,28 @@ pre.prompt{white-space:pre-wrap;font-size:12.5px;background:#f6f8fb;border:1px s
     </div>
 
     <div class="card">
+      <h2>Sessions</h2>
+      <p class="sub">For a game with several sessions: one card per session. Each session gets its own headset link (<code>&amp;session=1</code>, <code>2</code>, …), so the game opens the right one and the user never has to choose. The agent knows what each session was about, but not what the user said in earlier ones. Leave empty for a single conversation.</p>
+      <div id="sessList"></div>
+      <button class="small" id="addSessBtn">+ Add session</button>
+    </div>
+
+    <div class="card">
+      <h2>Conversation</h2>
+      <p class="sub">Length, ending, and safety.</p>
+      <div class="row">
+        <div><label class="l" for="f-limit">Time limit <span>minutes; 0 = none</span></label><input type="number" id="f-limit" min="0" max="60" step="0.5"></div>
+        <div style="flex:2"><label class="l" for="f-closing">Closing line <span>said at the end, optional</span></label><input id="f-closing" placeholder="e.g. Jumpa lagi di sesi seterusnya!"></div>
+      </div>
+      <p class="note">With a time limit, the agent starts wrapping up at 80% of the time, closes when time is up, and the page then tells the VR app that the conversation has ended and clears the transcript for the next person.</p>
+      <label class="l" for="f-sttHint">Words to expect <span>names and terms, to help speech recognition</span></label>
+      <input id="f-sttHint" data-k="sttHint" placeholder="e.g. vape, pod, nikotin, mQuit, craving">
+      <label class="l" for="f-safety">Safety message <span>said word for word, instead of the AI, if the user talks about harming themselves; empty = built-in message</span></label>
+      <textarea id="f-safety" data-k="safetyMessage" rows="2"></textarea>
+      <p class="note" id="safetyDefault"></p>
+    </div>
+
+    <div class="card">
       <h2>Language</h2>
       <p class="sub">The language they speak and listen in.</p>
       <div class="opts" id="langOpts"></div>
@@ -147,11 +176,8 @@ pre.prompt{white-space:pre-wrap;font-size:12.5px;background:#f6f8fb;border:1px s
 
     <div class="card">
       <h2>Voice</h2>
-      <p class="sub">How they sound. Server voices come from the text-to-speech model on your agent server; the browser voice is a fallback that varies by device.</p>
-      <div class="opts">
-        <label class="opt"><input type="radio" name="vprov" value="server"><span>Server voice<small>Same natural voice on every headset</small></span></label>
-        <label class="opt"><input type="radio" name="vprov" value="browser"><span>Browser voice<small>No voice server needed; quality varies</small></span></label>
-      </div>
+      <p class="sub">How they sound. For Bahasa Melayu use an Azure voice (ms-MY-YasminNeural or ms-MY-OsmanNeural); the agent server needs an Azure Speech key.</p>
+      <div class="opts" id="vprovOpts"></div>
       <div class="row">
         <div id="serverVoiceBox"><label class="l" for="f-vname">Voice name <span>as your voice server calls it</span></label><input id="f-vname" list="voiceList" autocomplete="off"><datalist id="voiceList"></datalist></div>
         <div id="browserVoiceBox"><label class="l" for="f-bvoice">Browser voice <span>on this computer</span></label><select id="f-bvoice"></select></div>
@@ -192,16 +218,22 @@ pre.prompt{white-space:pre-wrap;font-size:12.5px;background:#f6f8fb;border:1px s
   <!-- right -->
   <div class="right">
     <div class="card">
-      <h2>Headset link</h2>
-      <p class="sub">Open this in the VR app's browser panel. Save first.</p>
-      <div class="linkBox"><input id="linkOut" readonly><button class="small" id="copyBtn">Copy</button><button class="small" id="openBtn">Open</button></div>
+      <h2>Headset links</h2>
+      <p class="sub">Open these in the VR app's browser panel. Save first.</p>
+      <div id="linkList"></div>
       <label class="note" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="linkKey"> Put the access key in the link</label>
-      <label class="note" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="linkAuto"> Start without the Start button (for the VR panel)</label>
+      <label class="note" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="linkAuto" checked> Start without the Start button (for the VR panel)</label>
+      <label class="note" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="linkFree" checked> Hands-free: listens by itself after the agent speaks</label>
     </div>
 
     <div class="card">
       <h2>Test by text</h2>
       <p class="sub">Uses the unsaved settings. Shows which knowledge was used.</p>
+      <div class="row" style="gap:8px;margin-bottom:8px">
+        <div><select id="chatSession" title="Session"></select></div>
+        <div><select id="chatPhase" title="Time"><option value="normal">Time: early</option><option value="wrap">Time: wrapping up</option><option value="final">Time: time's up</option></select></div>
+      </div>
+      <input id="chatCtx" placeholder="Optional: what the game recorded, e.g. resisted 3 of 4 cravings" style="margin-bottom:8px">
       <div id="chatLog"></div>
       <div class="chatIn"><input id="chatIn" placeholder="Ask something…" autocomplete="off"><button class="primary" id="chatSend">Send</button></div>
       <div style="margin-top:6px"><button class="small" id="chatReset">Start over</button></div>

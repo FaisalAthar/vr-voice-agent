@@ -13,7 +13,7 @@ import fs from "node:fs";
 import fsp from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
-import { normalizeAgent, publicAgent, chunkKnowledge, buildSystemPrompt, APP_VERSION } from "../shared/agent.js";
+import { normalizeAgent, publicAgent, chunkKnowledge, buildSystemPrompt, safetyMessage, SAFETY_RE, APP_VERSION } from "../shared/agent.js";
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 
@@ -31,7 +31,15 @@ function loadConfig() {
     adminKey: env.ADMIN_KEY ?? file.adminKey ?? "",
     tls: { key: env.TLS_KEY || file.tls?.key || "", cert: env.TLS_CERT || file.tls?.cert || "" },
     llm: { url: env.LLM_URL || file.llm?.url || "", model: env.LLM_MODEL || file.llm?.model || "", apiKey: env.LLM_API_KEY || file.llm?.apiKey || "" },
-    stt: { url: env.STT_URL || file.stt?.url || "", model: env.STT_MODEL || file.stt?.model || "whisper-1", apiKey: env.STT_API_KEY || file.stt?.apiKey || "" },
+    stt: { provider: env.STT_PROVIDER || file.stt?.provider || "openai", url: env.STT_URL || file.stt?.url || "", model: env.STT_MODEL || file.stt?.model || "whisper-1", apiKey: env.STT_API_KEY || file.stt?.apiKey || "" },
+    // Microsoft Azure Speech: Malay and English voices, and Malay speech-to-text
+    azure: {
+      key: env.AZURE_SPEECH_KEY || file.azure?.key || "",
+      region: env.AZURE_SPEECH_REGION || file.azure?.region || "southeastasia",
+      sttLanguages: { en: "en-US", ms: "ms-MY", both: "ms-MY", ...(file.azure?.sttLanguages || {}) },
+      ttsUrl: env.AZURE_TTS_URL || file.azure?.ttsUrl || "",   // optional override (testing, private endpoints)
+      sttUrl: env.AZURE_STT_URL || file.azure?.sttUrl || "",
+    },
     tts: { url: env.TTS_URL || file.tts?.url || "", model: env.TTS_MODEL || file.tts?.model || "kokoro", apiKey: env.TTS_API_KEY || file.tts?.apiKey || "", format: file.tts?.format || "mp3" },
     extraHeaders: file.extraHeaders || {},
   };
@@ -56,7 +64,7 @@ function cors(req, res) {
   res.setHeader("Vary", "Origin");
   res.setHeader("Access-Control-Allow-Methods", "GET, POST, PUT, DELETE, OPTIONS");
   res.setHeader("Access-Control-Allow-Headers", "Content-Type, X-Access-Key, X-Admin-Key");
-  res.setHeader("Access-Control-Expose-Headers", "X-Knowledge-Used");
+  res.setHeader("Access-Control-Expose-Headers", "X-Knowledge-Used, X-Safety");
   res.setHeader("Access-Control-Allow-Private-Network", "true");
 }
 function json(res, status, body) {
@@ -117,8 +125,9 @@ async function handleApi(req, res, url) {
     return json(res, 200, {
       ok: true, app: "vr-voice-agent", version: APP_VERSION,
       llm: { configured: !!C.llm.url, model: C.llm.model },
-      stt: { configured: !!C.stt.url, model: C.stt.model },
+      stt: { configured: C.stt.provider === "azure" ? !!C.azure.key : !!C.stt.url, provider: C.stt.provider, model: C.stt.model },
       tts: { configured: !!C.tts.url, model: C.tts.model },
+      azure: { configured: !!C.azure.key, region: C.azure.region },
       keys: { access: !!C.accessKey, admin: !!C.adminKey },
       access: canUse(req), admin: canEdit(req),
     });
@@ -140,7 +149,7 @@ async function handleApi(req, res, url) {
     needUse(req);
     const { agent } = await loadAgent(m[1]);
     if (url.searchParams.get("full") === "1") { needEdit(req); return json(res, 200, agent); }
-    return json(res, 200, publicAgent(agent));
+    return json(res, 200, publicAgent(agent, url.searchParams.get("session")));
   }
 
   if (m && req.method === "PUT") {
@@ -185,8 +194,20 @@ async function chat(req, res) {
     .slice(-agent.model.memoryTurns * 2)
     .map(x => ({ role: x.role, content: x.content.slice(0, 4000) }));
   const userTurns = history.filter(x => x.role === "user").map(x => x.content);
+
+  // Fixed safety rule: if the user says they may harm themselves, reply with the set message, not the AI.
+  if (SAFETY_RE.test(userTurns[userTurns.length - 1] || "")) {
+    res.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-cache", "X-Safety": "1" });
+    console.warn(`Safety message given (agent ${agent.id})`);
+    return res.end(safetyMessage(agent));
+  }
+
   const query = userTurns.slice(-2).join(" ");
-  const { prompt, used } = buildSystemPrompt(agent, query, chunks);
+  const opts = {
+    session: body.session, gameContext: typeof body.gameContext === "string" ? body.gameContext : "",
+    phase: ["normal", "wrap", "final"].includes(body.phase) ? body.phase : "normal", elapsedMin: Number(body.elapsedMin) || 0,
+  };
+  const { prompt, used } = buildSystemPrompt(agent, query, chunks, opts);
   const messages = [{ role: "system", content: prompt }, ...history];
 
   const ctrl = new AbortController();
@@ -252,15 +273,16 @@ async function chat(req, res) {
 /* Speech to text: the page sends the recorded audio as the raw request body. */
 async function stt(req, res, url) {
   needUse(req);
-  if (!C.stt.url) throw new HttpError(503, "No speech-to-text model configured on the server (stt.url)");
   const audio = await readBody(req, 25e6);
   if (audio.length < 1000) return json(res, 200, { text: "" });
   const type = (req.headers["content-type"] || "audio/webm").split(";")[0];
+  const lang = url.searchParams.get("language") || "";
+  if (C.stt.provider === "azure") return json(res, 200, { text: clean(await azureStt(audio, type, url.searchParams.get("agentLanguage") || lang)) });
+  if (!C.stt.url) throw new HttpError(503, "No speech-to-text model configured on the server (stt.url)");
   const ext = { "audio/webm": "webm", "audio/ogg": "ogg", "audio/mp4": "m4a", "audio/mpeg": "mp3", "audio/wav": "wav", "audio/x-wav": "wav" }[type] || "webm";
   const fd = new FormData();
   fd.append("file", new Blob([audio], { type }), `speech.${ext}`);
   fd.append("model", C.stt.model);
-  const lang = url.searchParams.get("language");
   if (lang && /^[a-z]{2}$/.test(lang)) fd.append("language", lang);
   if (url.searchParams.get("prompt")) fd.append("prompt", url.searchParams.get("prompt").slice(0, 400));
   fd.append("response_format", "json");
@@ -271,18 +293,36 @@ async function stt(req, res, url) {
   const raw = await up.text();
   let text = raw;
   try { text = JSON.parse(raw).text ?? ""; } catch {}
-  text = String(text).trim();
-  if (HALLUCINATIONS.test(text)) text = "";
-  return json(res, 200, { text });
+  return json(res, 200, { text: clean(text) });
+}
+function clean(text) { text = String(text || "").trim(); return HALLUCINATIONS.test(text) ? "" : text; }
+
+/* Azure Speech, short-audio REST API: 16 kHz mono WAV, up to 60 seconds. */
+async function azureStt(audio, type, language) {
+  if (!C.azure.key) throw new HttpError(503, "Azure Speech key not set on the server (azure.key)");
+  if (type !== "audio/wav" && type !== "audio/x-wav") throw new HttpError(415, "Azure speech-to-text needs WAV audio; update the talk page");
+  const locale = C.azure.sttLanguages[language] || (language === "en" ? "en-US" : "ms-MY");
+  const base = C.azure.sttUrl || `https://${C.azure.region}.stt.speech.microsoft.com/speech/recognition/conversation/cognitiveservices/v1`;
+  let up;
+  try {
+    up = await fetch(`${base}?language=${encodeURIComponent(locale)}&format=simple&profanity=raw`, {
+      method: "POST", body: audio, signal: AbortSignal.timeout(60000),
+      headers: { "Ocp-Apim-Subscription-Key": C.azure.key, "Content-Type": "audio/wav; codecs=audio/pcm; samplerate=16000", Accept: "application/json" },
+    });
+  } catch (e) { throw new HttpError(502, `Azure speech-to-text unreachable: ${e.message}`); }
+  if (!up.ok) throw new HttpError(502, `Azure speech-to-text error ${up.status}: ${(await up.text()).slice(0, 300)}`);
+  const j = await up.json();
+  return j.RecognitionStatus === "Success" ? j.DisplayText || "" : "";
 }
 
 /* Text to speech: returns audio (mp3 by default). */
 async function tts(req, res) {
   needUse(req);
-  if (!C.tts.url) throw new HttpError(503, "No text-to-speech model configured on the server (tts.url)");
   const b = await readJSON(req, 1e6);
   const input = String(b.text || "").slice(0, 2000);
   if (!input.trim()) throw new HttpError(400, "No text");
+  if (b.provider === "azure") return azureTts(res, input, String(b.voice || "ms-MY-YasminNeural"), Number(b.speed) || 1);
+  if (!C.tts.url) throw new HttpError(503, "No text-to-speech model configured on the server (tts.url)");
   let up;
   try {
     up = await fetch(C.tts.url, {
@@ -293,6 +333,26 @@ async function tts(req, res) {
   } catch (e) { throw new HttpError(502, `Text-to-speech unreachable: ${e.message}`); }
   if (!up.ok) throw new HttpError(502, `Text-to-speech error ${up.status}: ${(await up.text()).slice(0, 300)}`);
   res.writeHead(200, { "Content-Type": up.headers.get("content-type") || "audio/mpeg", "Cache-Control": "no-store" });
+  for await (const ch of up.body) res.write(ch);
+  res.end();
+}
+
+const xmlEsc = s => s.replace(/[<>&'"]/g, c => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", "'": "&apos;", '"': "&quot;" }[c]));
+async function azureTts(res, text, voice, speed) {
+  if (!C.azure.key) throw new HttpError(503, "Azure Speech key not set on the server (azure.key)");
+  if (!/^[a-z]{2,3}-[A-Z]{2}-[A-Za-z]+$/.test(voice)) throw new HttpError(400, `"${voice}" is not an Azure voice name (e.g. ms-MY-YasminNeural)`);
+  const lang = voice.split("-").slice(0, 2).join("-");
+  const rate = Math.round((Math.min(2, Math.max(0.5, speed)) - 1) * 100);
+  const ssml = `<speak version="1.0" xmlns="http://www.w3.org/2001/10/synthesis" xml:lang="${lang}"><voice name="${voice}"><prosody rate="${rate >= 0 ? "+" : ""}${rate}%">${xmlEsc(text)}</prosody></voice></speak>`;
+  let up;
+  try {
+    up = await fetch(C.azure.ttsUrl || `https://${C.azure.region}.tts.speech.microsoft.com/cognitiveservices/v1`, {
+      method: "POST", body: ssml, signal: AbortSignal.timeout(60000),
+      headers: { "Ocp-Apim-Subscription-Key": C.azure.key, "Content-Type": "application/ssml+xml", "X-Microsoft-OutputFormat": "audio-24khz-48kbitrate-mono-mp3", "User-Agent": "vr-voice-agent" },
+    });
+  } catch (e) { throw new HttpError(502, `Azure voice unreachable: ${e.message}`); }
+  if (!up.ok) throw new HttpError(502, `Azure voice error ${up.status}: ${(await up.text()).slice(0, 300) || up.statusText}`);
+  res.writeHead(200, { "Content-Type": "audio/mpeg", "Cache-Control": "no-store" });
   for await (const ch of up.body) res.write(ch);
   res.end();
 }
@@ -336,7 +396,8 @@ server.listen(C.port, C.host, () => {
   console.log(`VR Voice Agent ${APP_VERSION} on ${proto}://localhost:${C.port}`);
   console.log(`  builder:  ${proto}://localhost:${C.port}/builder.html`);
   console.log(`  chat model:      ${C.llm.url || "(not set)"} ${C.llm.model}`);
-  console.log(`  speech-to-text:  ${C.stt.url || "(not set)"} ${C.stt.model}`);
+  console.log(`  speech-to-text:  ${C.stt.provider === "azure" ? `Azure (${C.azure.region})` : `${C.stt.url || "(not set)"} ${C.stt.model}`}`);
+  console.log(`  Azure Speech:    ${C.azure.key ? `key set, region ${C.azure.region}` : "(no key)"}`);
   console.log(`  text-to-speech:  ${C.tts.url || "(not set)"} ${C.tts.model}`);
   console.log(`  access key: ${C.accessKey ? "on" : "off"}, admin key: ${C.adminKey ? "on" : "off"}`);
 });

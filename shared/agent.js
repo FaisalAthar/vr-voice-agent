@@ -1,12 +1,12 @@
 /* Shared agent logic, used by the browser pages and by the Node server.
    An "agent" is one AI character: who it is, what it knows, how it sounds. */
 
-export const APP_VERSION = "v1.0";
+export const APP_VERSION = "v1.1";
 
 export const LANGUAGES = {
   en:   { label: "English", stt: "en", browserLang: "en-GB" },
   ms:   { label: "Bahasa Melayu", stt: "ms", browserLang: "ms-MY" },
-  both: { label: "Both (reply in the language the user speaks)", stt: "", browserLang: "en-GB" },
+  both: { label: "Both (reply in the language the user speaks)", stt: "", browserLang: "ms-MY" },
 };
 
 export const REPLY_LENGTHS = {
@@ -15,13 +15,35 @@ export const REPLY_LENGTHS = {
   long:   { label: "Long (a short paragraph)", hint: "a short spoken paragraph of at most six sentences", maxTokens: 380 },
 };
 
-/* Voice names offered in the builder. Any name your speech server knows can be typed in.
-   Kokoro (English) voices, and Microsoft neural voices for Malay (for example through an
-   OpenAI-compatible edge-tts server). */
-export const VOICE_SUGGESTIONS = {
-  en: ["af_heart", "af_bella", "af_nicole", "af_sarah", "am_adam", "am_michael", "bf_emma", "bf_isabella", "bm_george", "bm_lewis"],
-  ms: ["ms-MY-YasminNeural", "ms-MY-OsmanNeural"],
+/* Where the voice comes from:
+   azure   - Microsoft Azure Speech (natural Malay and English voices; needs a key on the server)
+   server  - an OpenAI-compatible speech server, e.g. Kokoro (English only)
+   browser - the device's built-in voice (varies by device) */
+export const VOICE_PROVIDERS = {
+  azure:   { label: "Azure voice", note: "Natural Malay and English voices (Microsoft Azure Speech)" },
+  server:  { label: "Speech server voice", note: "e.g. Kokoro on your own computer; English only" },
+  browser: { label: "Browser voice", note: "No server needed; quality varies by device" },
 };
+/* Voice names offered in the builder. Any name the provider knows can be typed in. */
+export const VOICE_SUGGESTIONS = {
+  azure: { ms: ["ms-MY-YasminNeural", "ms-MY-OsmanNeural"], en: ["en-US-AvaMultilingualNeural", "en-US-AndrewMultilingualNeural", "en-GB-SoniaNeural", "en-SG-LunaNeural", "en-SG-WayneNeural"] },
+  server: { ms: [], en: ["af_heart", "af_bella", "af_nicole", "af_sarah", "am_adam", "am_michael", "bf_emma", "bf_isabella", "bm_george", "bm_lewis"] },
+};
+export function suggestedVoices(provider, language) {
+  const v = VOICE_SUGGESTIONS[provider]; if (!v) return [];
+  return language === "ms" ? [...v.ms, ...v.en] : language === "both" ? [...v.ms, ...v.en] : [...v.en, ...v.ms];
+}
+
+/* A fixed reply, not left to the AI, when someone says they may harm themselves. */
+export const SAFETY_RE = /\b(kill(ing)? myself|suicid\w*|end (it all|my life)|self[- ]?harm|hurt(ing)? myself|want to die|better off dead|bunuh diri|membunuh diri|nak mati|ingin mati|mahu mati|mau mati|cederakan diri|mencederakan diri|tak nak hidup|tidak mahu hidup)\b/i;
+export const SAFETY_DEFAULT = {
+  ms: "Terima kasih kerana memberitahu saya. Apa yang anda rasa itu penting. Sila beritahu staf klinik sekarang supaya mereka boleh membantu anda. Jika anda dalam bahaya, hubungi 999.",
+  en: "Thank you for telling me. What you're feeling matters. Please tell a member of staff now so they can help you. If you are in danger, call 999.",
+};
+export function safetyMessage(a) {
+  if (a.safetyMessage && a.safetyMessage.trim()) return a.safetyMessage.trim();
+  return a.language === "en" ? SAFETY_DEFAULT.en : SAFETY_DEFAULT.ms;
+}
 
 export function newId(name = "agent") {
   const base = String(name).toLowerCase().normalize("NFKD").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 40) || "agent";
@@ -44,6 +66,10 @@ export function defaultAgent() {
     rules: "",
     voice: { provider: "server", name: "af_heart", speed: 1.0, browserVoice: "" },
     model: { temperature: 0.6, replyLength: "short", name: "", memoryTurns: 10, knowledgeBudget: 8000 },
+    sessions: [],              // [{ title, context, focus, greeting }]: one per game session; the link picks one with &session=N
+    conversation: { timeLimitMin: 0, closingLine: "" },  // 0 = no time limit
+    sttHint: "",               // words to expect, to help transcription (names, terms)
+    safetyMessage: "",         // empty = built-in message in the agent's language
     updated: new Date().toISOString(),
   };
 }
@@ -54,6 +80,10 @@ export function normalizeAgent(a) {
   const out = { ...d, ...(a || {}) };
   out.voice = { ...d.voice, ...(a && a.voice) };
   out.model = { ...d.model, ...(a && a.model) };
+  out.conversation = { ...d.conversation, ...(a && a.conversation) };
+  out.conversation.timeLimitMin = clampNum(out.conversation.timeLimitMin, 0, 60, 0);
+  out.sessions = Array.isArray(out.sessions) ? out.sessions.filter(x => x && typeof x === "object").map(x => ({ title: String(x.title || ""), context: String(x.context || ""), focus: String(x.focus || ""), greeting: String(x.greeting || "") })) : [];
+  if (!VOICE_PROVIDERS[out.voice.provider]) out.voice.provider = "server";
   out.knowledge = Array.isArray(out.knowledge) ? out.knowledge.filter(k => k && typeof k.text === "string") : [];
   if (!LANGUAGES[out.language]) out.language = "en";
   if (!REPLY_LENGTHS[out.model.replyLength]) out.model.replyLength = "short";
@@ -64,10 +94,21 @@ export function normalizeAgent(a) {
   return out;
 }
 
-/* What the headset page needs: everything except the knowledge text. */
-export function publicAgent(a) {
-  const { knowledge, rules, objective, personality, audience, unknownReply, ...rest } = normalizeAgent(a);
-  return { ...rest, knowledgeCount: knowledge.length };
+/* Which session a link asks for: 1-based, or 0 for none. */
+export function sessionIndex(a, n) {
+  const i = Math.round(Number(n) || 0);
+  return i >= 1 && i <= a.sessions.length ? i : 0;
+}
+
+/* What the headset page needs: no knowledge text, rules or session notes.
+   With a session number, the greeting is that session's opening line. */
+export function publicAgent(aIn, session = 0) {
+  const a = normalizeAgent(aIn);
+  const { knowledge, rules, objective, personality, audience, unknownReply, sessions, safetyMessage: _s, ...rest } = a;
+  const n = sessionIndex(a, session);
+  const out = { ...rest, knowledgeCount: knowledge.length, sessionCount: sessions.length, session: n };
+  if (n) { out.sessionTitle = sessions[n - 1].title; if (sessions[n - 1].greeting.trim()) out.greeting = sessions[n - 1].greeting; }
+  return out;
 }
 
 function clampNum(v, lo, hi, dflt) {
@@ -152,7 +193,9 @@ export function selectKnowledge(chunks, query, budget) {
 
 /* ---------------- the system prompt ---------------- */
 
-export function buildSystemPrompt(agentIn, query = "", chunks = null) {
+/* opts: { session: 1-based number, gameContext: text from the game,
+           phase: "normal" | "wrap" | "final", elapsedMin } */
+export function buildSystemPrompt(agentIn, query = "", chunks = null, opts = {}) {
   const a = normalizeAgent(agentIn);
   const all = chunks || chunkKnowledge(a.knowledge);
   const used = all.length ? selectKnowledge(all, query, a.model.knowledgeBudget) : [];
@@ -176,6 +219,30 @@ Always reply in Bahasa Melayu (Malaysian Malay, not Bahasa Indonesia), even if t
 Reply in the language the user is speaking: English or Bahasa Melayu (Malaysian Malay, not Bahasa Indonesia). If they mix the two, as many Malaysians do, mix them the same way.`);
   else L.push(`\nLANGUAGE
 Always reply in English, unless the user asks you to switch.`);
+
+  const n = sessionIndex(a, opts.session);
+  if (n) {
+    const ss = a.sessions, cur = ss[n - 1];
+    L.push(`\nTHIS CONVERSATION
+The user has just finished session ${n} of ${ss.length}${cur.title ? `: "${cur.title}"` : ""}. This is a short reflection on that session.`);
+    if (cur.context.trim()) L.push(`What happened in this session: ${cur.context.trim()}`);
+    if (cur.focus.trim()) L.push(`What to reflect on: ${cur.focus.trim()}`);
+    if (n > 1) L.push(`Earlier sessions: ${ss.slice(0, n - 1).map((x, i) => `${i + 1}. ${x.title || "(untitled)"}`).join("; ")}.
+You have not spoken with this user before and don't know what they said in earlier reflections, so never pretend to remember. You may ask what they remember from earlier sessions or what they have tried since.`);
+    if (n === ss.length && ss.length > 1) L.push(`This is the final session: help them look back over the whole programme and name one thing they will keep doing.`);
+  }
+  if (opts.gameContext && String(opts.gameContext).trim()) L.push(`\nWHAT THE GAME RECORDED IN THIS SESSION
+${String(opts.gameContext).trim().slice(0, 1500)}
+Refer to it naturally when it helps; don't read it out like a report.`);
+
+  const lim = a.conversation.timeLimitMin;
+  if (lim > 0) {
+    L.push(`\nTIME
+This conversation should take about ${lim} minutes. Keep it light: a short check-in, not a deep discussion. Cover the main point in two or three questions, then close.`);
+    const el = Math.max(0, Number(opts.elapsedMin) || 0);
+    if (opts.phase === "wrap") L.push(`About ${el.toFixed(1)} of ${lim} minutes have passed. Start wrapping up now: ask at most one more short question, or go straight to the close.`);
+    if (opts.phase === "final") L.push(`Time is up. In this reply, thank the user, give a one-sentence encouraging summary${a.conversation.closingLine.trim() ? `, end with: "${a.conversation.closingLine.trim()}"` : ""}, and say goodbye. Do not ask a question.`);
+  }
 
   if (a.rules && a.rules.trim()) L.push(`\nRULES YOU MUST FOLLOW\n${a.rules.trim()}`);
 

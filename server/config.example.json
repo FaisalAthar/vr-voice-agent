@@ -8,11 +8,20 @@
     "model": "Qwen2.5-14B-Instruct-GGUF",
     "apiKey": ""
   },
+
   "stt": {
+    "provider": "azure",
     "url": "http://localhost:8000/api/v1/audio/transcriptions",
     "model": "Whisper-Large-v3-Turbo",
     "apiKey": ""
   },
+
+  "azure": {
+    "key": "",
+    "region": "southeastasia",
+    "sttLanguages": { "en": "en-US", "ms": "ms-MY", "both": "ms-MY" }
+  },
+
   "tts": {
     "url": "http://localhost:8880/v1/audio/speech",
     "model": "kokoro",

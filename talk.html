@@ -19,6 +19,7 @@ header{display:flex;align-items:center;gap:14px}
 .pill{padding:8px 16px;border-radius:999px;background:var(--panel2);font-size:18px;color:var(--muted);white-space:nowrap}
 .pill.listening{background:rgba(61,220,151,.16);color:var(--listen)}
 .pill.thinking,.pill.transcribing{background:rgba(255,200,87,.14);color:var(--think)}
+.pill.ended{background:rgba(159,176,200,.15)}
 .pill.speaking{background:rgba(79,179,255,.15);color:var(--speak)}
 #log{flex:1;overflow-y:auto;display:flex;flex-direction:column;gap:12px;padding:4px 4px 8px;scroll-behavior:smooth}
 .msg{max-width:86%;padding:14px 18px;border-radius:var(--radius);background:var(--panel);font-size:23px;white-space:pre-wrap}
@@ -88,6 +89,15 @@ input.f{width:100%;font:inherit;font-size:20px;padding:12px 14px;border-radius:1
 <div class="overlay" id="startOv">
   <div class="card">
     <div id="startBody"><h2>Loading…</h2></div>
+  </div>
+</div>
+
+<!-- finished -->
+<div class="overlay hidden" id="endOv">
+  <div class="card" style="text-align:center">
+    <h2 id="endTitle">Thank you</h2>
+    <p id="endText"></p>
+    <button class="row" id="endRestart" style="margin:18px auto 0;display:inline-block;padding:12px 22px;border-radius:14px;background:var(--panel2);font-size:18px;color:var(--muted)">↺</button>
   </div>
 </div>
 
