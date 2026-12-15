@@ -1,0 +1,12 @@
+# Local speech server (speech/server.py). Python 3.10 or newer.
+# For an NVIDIA GPU, install the CUDA build of torch first (see https://pytorch.org/get-started/locally/).
+torch
+transformers>=4.45
+huggingface_hub
+soundfile
+numpy
+fastapi
+uvicorn
+python-multipart
+# Codec for the Malaysian-TTS voices
+git+https://github.com/mesolitica/DistilCodec

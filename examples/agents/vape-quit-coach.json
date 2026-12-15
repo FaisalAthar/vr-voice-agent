@@ -57,8 +57,8 @@
   "sttHint": "vape, vaping, pod, nikotin, craving, mQuit, Sara",
   "safetyMessage": "",
   "voice": {
-    "provider": "azure",
-    "name": "ms-MY-YasminNeural",
+    "provider": "server",
+    "name": "idayu",
     "speed": 1.0,
     "browserVoice": ""
   },

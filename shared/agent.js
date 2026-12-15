@@ -16,18 +16,18 @@ export const REPLY_LENGTHS = {
 };
 
 /* Where the voice comes from:
-   azure   - Microsoft Azure Speech (natural Malay and English voices; needs a key on the server)
-   server  - an OpenAI-compatible speech server, e.g. Kokoro (English only)
+   server  - your own speech server: the local Malaysian voices (speech/server.py) or Kokoro
+   azure   - Microsoft Azure Speech (optional cloud service; needs a key on the agent server)
    browser - the device's built-in voice (varies by device) */
 export const VOICE_PROVIDERS = {
-  azure:   { label: "Azure voice", note: "Natural Malay and English voices (Microsoft Azure Speech)" },
-  server:  { label: "Speech server voice", note: "e.g. Kokoro on your own computer; English only" },
+  server:  { label: "Local voice", note: "Your own speech server: Malaysian voices idayu, husein, haqkiem; or Kokoro (English)" },
+  azure:   { label: "Azure voice", note: "Optional cloud service (Microsoft); needs a key" },
   browser: { label: "Browser voice", note: "No server needed; quality varies by device" },
 };
 /* Voice names offered in the builder. Any name the provider knows can be typed in. */
 export const VOICE_SUGGESTIONS = {
   azure: { ms: ["ms-MY-YasminNeural", "ms-MY-OsmanNeural"], en: ["en-US-AvaMultilingualNeural", "en-US-AndrewMultilingualNeural", "en-GB-SoniaNeural", "en-SG-LunaNeural", "en-SG-WayneNeural"] },
-  server: { ms: [], en: ["af_heart", "af_bella", "af_nicole", "af_sarah", "am_adam", "am_michael", "bf_emma", "bf_isabella", "bm_george", "bm_lewis"] },
+  server: { ms: ["idayu", "husein", "haqkiem", "mms-zlm"], en: ["idayu", "husein", "haqkiem", "af_heart", "af_bella", "af_nicole", "af_sarah", "am_adam", "am_michael", "bf_emma", "bf_isabella", "bm_george", "bm_lewis"] },
 };
 export function suggestedVoices(provider, language) {
   const v = VOICE_SUGGESTIONS[provider]; if (!v) return [];

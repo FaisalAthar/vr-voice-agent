@@ -11,9 +11,9 @@ Live pages (test mode until you connect a server): https://faisalathar.github.io
 ```
 Headset (Unity app)                    Agent server (one, for all headsets)       Your models
 ┌──────────────────────┐  https   ┌──────────────────────────────────┐   ┌───────────────────────┐
-│ browser panel:        │ ───────▶ │ /api/stt  ─────────────────────── │──▶│ Whisper (speech→text) │
+│ browser panel:        │ ───────▶ │ /api/stt  ─────────────────────── │──▶│ Malaysian Whisper     │
 │ talk.html?agent=...   │          │ /api/chat + knowledge + prompt ── │──▶│ chat model (Lemonade) │
-│                       │ ◀─────── │ /api/tts  ─────────────────────── │──▶│ Kokoro (text→speech)  │
+│                       │ ◀─────── │ /api/tts  ─────────────────────── │──▶│ voice (text→speech)   │
 └──────────────────────┘          │ agents saved in data/agents/      │   └───────────────────────┘
                                    └──────────────────────────────────┘
 ```
@@ -66,11 +66,11 @@ Open `http://localhost:8787/builder.html`. The example agent "Aina" (a VR lab gu
 | Setting | What it is |
 |---|---|
 | `llm.url`, `llm.model` | An OpenAI-compatible chat completions URL and model, e.g. Lemonade `http://localhost:8000/api/v1/chat/completions` |
-| `stt.provider` | `azure` (Azure Speech; best for Malay) or `openai` (any OpenAI-compatible Whisper server) |
+| `stt.provider` | `openai` (any OpenAI-compatible Whisper server, including the local speech server) or `azure` (Azure Speech, cloud) |
 | `stt.url`, `stt.model` | For `openai`: the `/audio/transcriptions` URL, e.g. Lemonade if your version serves Whisper, or a faster-whisper server |
-| `azure.key`, `azure.region` | Azure Speech resource key and region (e.g. `southeastasia`). Used for Azure voices, and for speech-to-text when `stt.provider` is `azure` |
+| `azure.key`, `azure.region` | Optional. Azure Speech key and region, for Azure voices and `stt.provider: "azure"` |
 | `azure.sttLanguages` | Which Azure recognition language to use for each agent language. Default: English `en-US`, Malay `ms-MY`, both `ms-MY` |
-| `tts.url`, `tts.model` | For "Speech server" voices: an OpenAI-compatible `/audio/speech` URL, e.g. Kokoro-FastAPI (`http://localhost:8880/v1/audio/speech`). Not needed if every agent uses Azure voices |
+| `tts.url`, `tts.model` | For "Local voice": an OpenAI-compatible `/audio/speech` URL: the local speech server (`http://localhost:8890/v1/audio/speech`) or e.g. Kokoro |
 | `accessKey` | If set, headsets need it (put it in the headset link, or in the talk page's settings) |
 | `adminKey` | If set, the builder needs it to save, delete or test agents. **Set one if the server is reachable from outside your network.** |
 | `tls.key`, `tls.cert` | Optional certificate files to serve HTTPS directly |
@@ -80,17 +80,18 @@ Each setting can also come from an environment variable: `LLM_URL`, `LLM_MODEL`,
 
 Agents are saved as JSON files in `data/agents/`. Back that folder up. The builder can also export and import an agent as a file.
 
-### Bahasa Melayu: voice and speech recognition
+### Bahasa Melayu: voice and speech recognition (local)
 
-Kokoro and most local voices can't speak Malay, and Whisper's Malay is fair but weaker with Malaysian accents and mixed Malay-English. So for Malay the server uses **Microsoft Azure Speech**:
+Everything can run on your own computers. The **local speech server** in [`speech/`](speech/README.md) provides:
 
-1. In the Azure portal, create a **Speech** resource (the free tier gives a monthly allowance; check current pricing and limits). Pick a region such as Southeast Asia (Singapore).
-2. Copy one of its keys and its region into `azure.key` and `azure.region`, and set `stt.provider` to `azure`.
-3. In the builder, choose **Azure voice** and `ms-MY-YasminNeural` (female) or `ms-MY-OsmanNeural` (male). Use **Preview voice** to hear it.
+- **Speech-to-text**: Whisper fine-tuned on Malaysian speech by Mesolitica, so it copes with Malaysian accents and Malay-English mixing.
+- **Voices**: Mesolitica's Malaysian-TTS voices `idayu` (female), `husein` and `haqkiem` (male), which speak Malay and English.
 
-Speech-to-text uses Azure's `ms-MY` recognition for Malay agents. Audio is sent to Azure for each turn (voice and transcription), so check this fits your clinic's data rules; the chat itself stays on your own model server. To keep everything local, use `stt.provider: "openai"` with a Whisper server and a local voice, at lower Malay quality.
+Run it next to the agent server and point `stt.url` and `tts.url` at it (the example config already does). See [speech/README.md](speech/README.md) for installing it, speed on CPU versus GPU, and **licences to check** before clinic use.
 
-The chat model must also write good Malay. Qwen2.5-14B is reasonable; test the example agent in the builder and read the replies with a native speaker before using it with patients.
+Microsoft Azure Speech is also supported (`stt.provider: "azure"`, `azure.key`, and "Azure voice" in the builder) if you later want a cloud option; it sends audio to Microsoft.
+
+The chat model must also write good Malay. Qwen2.5-14B is reasonable; test the example agent in the builder and have a native speaker read the replies before using it with patients.
 
 ### Headsets must reach the server over HTTPS
 
@@ -132,6 +133,7 @@ Starts stand-in models, the server and both pages in Chromium with a fake microp
 | `js/common.js` | Settings, server calls, this-browser storage |
 | `shared/agent.js` | Agent format, knowledge search, the instructions sent to the AI (used by pages and server) |
 | `server/server.js` | Agent server |
+| `speech/` | Local speech server: Malaysian speech-to-text and voices (Python) |
 | `examples/agents/` | Example agent, copied in on first run |
 | `lib/` | pdf.js and mammoth (Apache-2.0 and BSD-2 licences) for reading PDF and Word files |
 | `docs/unity.md`, `docs/unity/` | Unity guide and script |

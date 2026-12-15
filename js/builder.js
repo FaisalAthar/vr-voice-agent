@@ -84,7 +84,7 @@ function fill() {
     // pick a sensible voice when switching between Azure and a speech server
     const isAzure = /^[a-z]{2}-[A-Z]{2}-/.test(a.voice.name);
     if (r.value === "azure" && !isAzure) a.voice.name = a.language === "en" ? "en-US-AvaMultilingualNeural" : "ms-MY-YasminNeural";
-    if (r.value === "server" && isAzure) a.voice.name = "af_heart";
+    if (r.value === "server" && isAzure) a.voice.name = a.language === "en" ? "af_heart" : "idayu";
     $("#f-vname").value = a.voice.name;
     voiceBoxes(); voiceSuggestions(); changed();
   });

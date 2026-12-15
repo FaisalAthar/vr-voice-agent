@@ -173,8 +173,7 @@ try {
   await coach.waitForFunction(() => document.querySelectorAll(".msg.agent").length === 1 && document.querySelector("#status").classList.contains("idle"), null, { timeout: 15000 });
   ok((await coach.textContent("#role")).includes("Sesi 2"), "autostart opens session 2, labelled in Malay");
   ok((await coach.textContent(".msg.agent")).includes("sesi kedua"), "it opens with session 2's line");
-  const azBefore = log.filter(l => l.kind === "azure-tts").length;
-  ok(azBefore > 0, "the Malay greeting is spoken with the Azure voice");
+  ok(log.filter(l => l.kind === "tts").some(l => l.body.voice === "idayu" && l.body.input.includes("sesi kedua")), "the Malay greeting is spoken with the local voice idayu");
   await coach.waitForTimeout(5200); // past the 0.08-minute test limit
   await coach.click("#kbBtn"); await coach.fill("#typeIn", "Okay, saya cuba bernafas perlahan"); await coach.press("#typeIn", "Enter");
   await coach.waitForSelector("#endOv:not(.hidden)", { timeout: 20000 });
