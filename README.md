@@ -106,6 +106,10 @@ Browsers only allow the microphone on secure pages, and a secure page can't call
 
 Every headset's turn uses all three models (Azure handles many requests at once; your local chat model is the usual bottleneck). A local model server usually handles one request at a time, so with several people talking at the same moment, replies queue and pauses grow. Before a class, test with the real number of headsets. If it's too slow, enable parallel requests in your model server, use a smaller or faster model for chat, or run Whisper and Kokoro on a separate machine or GPU. Each headset keeps its own conversation; the server stores nothing about them.
 
+## Windows setup
+
+Step by step for the Windows model machine: [docs/windows.md](docs/windows.md).
+
 ## Unity (Meta Quest)
 
 See [docs/unity.md](docs/unity.md) and the ready-made [VoiceAgentPanel.cs](docs/unity/VoiceAgentPanel.cs).
