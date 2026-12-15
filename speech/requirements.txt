@@ -8,5 +8,6 @@ numpy
 fastapi
 uvicorn
 python-multipart
-# Codec for the Malaysian-TTS voices
+# Codec for the Malaysian-TTS voices (it also needs librosa)
+librosa
 git+https://github.com/mesolitica/DistilCodec
