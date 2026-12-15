@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Voice Agent Builder</title>
+<style>
+:root{--bg:#f4f6fa;--card:#fff;--line:#dfe4ec;--text:#1b2433;--muted:#667085;--accent:#1f6feb;--accent2:#e8f0fe;--ok:#1a7f4b;--bad:#c0392b;--warn:#a86400;--r:12px}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text);font:15px/1.5 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+button,input,select,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border:1px solid var(--line);background:#fff;border-radius:9px;padding:7px 13px}
+button:hover{border-color:#b9c3d3}
+button.primary{background:var(--accent);border-color:var(--accent);color:#fff;font-weight:600}
+button.danger{color:var(--bad)}
+button.small{padding:4px 9px;font-size:13px}
+button:disabled{opacity:.5;cursor:default}
+input[type=text],input[type=password],input[type=number],input:not([type]),select,textarea{width:100%;border:1px solid var(--line);border-radius:9px;padding:8px 11px;background:#fff}
+textarea{resize:vertical;min-height:70px}
+input:focus,select:focus,textarea:focus{outline:2px solid var(--accent2);border-color:var(--accent)}
+header{display:flex;align-items:center;gap:14px;padding:12px 22px;background:#fff;border-bottom:1px solid var(--line);position:sticky;top:0;z-index:5}
+header h1{font-size:18px;margin:0}
+header .ver{color:var(--muted);font-size:13px}
+.conn{margin-left:auto;display:flex;align-items:center;gap:8px;font-size:13px;color:var(--muted)}
+.dot{width:9px;height:9px;border-radius:50%;background:#bbb;display:inline-block}
+.dot.ok{background:var(--ok)}.dot.bad{background:var(--bad)}.dot.warn{background:#e0a100}
+.layout{display:grid;grid-template-columns:240px minmax(0,1fr) 400px;gap:18px;padding:18px 22px;align-items:start}
+@media (max-width:1250px){.layout{grid-template-columns:220px minmax(0,1fr)}.right{grid-column:1/-1}}
+@media (max-width:800px){.layout{grid-template-columns:1fr}}
+.card{background:var(--card);border:1px solid var(--line);border-radius:var(--r);padding:16px 18px;margin-bottom:16px}
+.card h2{font-size:16px;margin:0 0 2px}
+.card .sub{color:var(--muted);font-size:13px;margin:0 0 12px}
+.list{position:sticky;top:76px}
+.agentItem{display:block;width:100%;text-align:left;border:1px solid transparent;background:none;border-radius:9px;padding:8px 10px;margin:2px 0}
+.agentItem:hover{background:#f0f3f8}
+.agentItem.on{background:var(--accent2);border-color:#c6d8fb}
+.agentItem b{display:block;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.agentItem small{color:var(--muted);display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row{display:flex;gap:12px;flex-wrap:wrap}
+.row>*{flex:1;min-width:180px}
+label.l{display:block;font-weight:600;font-size:13.5px;margin:12px 0 4px}
+label.l span{font-weight:400;color:var(--muted)}
+.opts{display:flex;gap:8px;flex-wrap:wrap}
+.opt{border:1px solid var(--line);border-radius:10px;padding:9px 12px;display:flex;gap:8px;align-items:flex-start;cursor:pointer;flex:1;min-width:170px}
+.opt:has(input:checked){border-color:var(--accent);background:var(--accent2)}
+.opt small{display:block;color:var(--muted)}
+.kitem{border:1px solid var(--line);border-radius:10px;margin:8px 0;background:#fbfcfe}
+.khead{display:flex;align-items:center;gap:8px;padding:8px 10px}
+.khead input{flex:1;border:1px solid transparent;background:transparent;font-weight:600;padding:4px 6px}
+.khead input:hover,.khead input:focus{border-color:var(--line);background:#fff}
+.badge{font-size:12px;padding:2px 8px;border-radius:99px;background:#eef1f6;color:var(--muted);white-space:nowrap}
+.kbody{padding:0 10px 10px}
+.kbody textarea{min-height:160px;font-size:13.5px}
+.drop{border:2px dashed #c9d3e3;border-radius:12px;padding:18px;text-align:center;color:var(--muted);margin-top:10px}
+.drop.over{border-color:var(--accent);background:var(--accent2)}
+.meter{font-size:13px;color:var(--muted);margin-top:8px}
+.meter b{color:var(--text)}
+.warnTxt{color:var(--warn)}
+.slider{display:flex;align-items:center;gap:10px}
+.slider input{flex:1}
+.slider output{min-width:44px;text-align:right;font-variant-numeric:tabular-nums;font-weight:600}
+.scale{display:flex;justify-content:space-between;font-size:12px;color:var(--muted)}
+.footer{position:sticky;bottom:0;background:linear-gradient(transparent,var(--bg) 30%);padding:14px 0 10px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.footer .msg{color:var(--muted);font-size:13px;margin-left:6px}
+.linkBox{display:flex;gap:6px}
+.linkBox input{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12.5px}
+#chatLog{height:340px;overflow-y:auto;border:1px solid var(--line);border-radius:10px;padding:10px;background:#fbfcfe;display:flex;flex-direction:column;gap:8px}
+.cm{padding:8px 11px;border-radius:11px;max-width:90%;white-space:pre-wrap}
+.cm.user{align-self:flex-end;background:#dbe8ff}
+.cm.agent{align-self:flex-start;background:#fff;border:1px solid var(--line)}
+.cm.sys{align-self:center;color:var(--muted);font-size:12.5px}
+.cm .used{display:block;font-size:12px;color:var(--muted);margin-top:4px}
+.chatIn{display:flex;gap:6px;margin-top:8px}
+pre.prompt{white-space:pre-wrap;font-size:12.5px;background:#f6f8fb;border:1px solid var(--line);border-radius:10px;padding:10px;max-height:420px;overflow:auto}
+.modal{position:fixed;inset:0;background:rgba(20,28,40,.45);display:flex;align-items:center;justify-content:center;z-index:20;padding:20px}
+.modal .card{width:100%;max-width:560px;margin:0}
+.hidden{display:none!important}
+.empty{color:var(--muted);font-size:13px;padding:6px 2px}
+.note{font-size:13px;color:var(--muted)}
+#toast{position:fixed;right:20px;bottom:20px;background:#1b2433;color:#fff;padding:10px 16px;border-radius:10px;z-index:30;max-width:420px;display:none}
+#toast.bad{background:var(--bad)}
+</style>
+</head>
+<body>
+<header>
+  <h1>Voice Agent Builder</h1><span class="ver" id="ver"></span>
+  <div class="conn"><span class="dot" id="connDot"></span><span id="connTxt">…</span><button class="small" id="setBtn">Server settings</button></div>
+</header>
+
+<div class="layout">
+  <!-- agents -->
+  <div class="list card">
+    <div class="row" style="gap:6px;margin-bottom:8px"><button class="primary" id="newBtn">+ New agent</button></div>
+    <div id="agentList"></div>
+    <div style="margin-top:10px;display:flex;gap:6px"><button class="small" id="importBtn">Import file</button><input type="file" id="importFile" accept=".json,application/json" class="hidden"></div>
+  </div>
+
+  <!-- form -->
+  <div id="form">
+    <div class="card">
+      <h2>Who they are</h2>
+      <p class="sub">The character the user meets in VR.</p>
+      <div class="row">
+        <div><label class="l" for="f-name">Name</label><input id="f-name" data-k="name" placeholder="e.g. Nurse Aina"></div>
+        <div><label class="l" for="f-role">Role <span>who they are</span></label><input id="f-role" data-k="role" placeholder="e.g. a senior ward nurse at a Malaysian hospital"></div>
+      </div>
+      <label class="l" for="f-objective">Objective <span>what this conversation should achieve</span></label>
+      <textarea id="f-objective" data-k="objective" rows="3" placeholder="e.g. Brief the student on hand hygiene before they enter the isolation ward, then check their understanding with two questions."></textarea>
+      <label class="l" for="f-personality">Personality and tone</label>
+      <textarea id="f-personality" data-k="personality" rows="2"></textarea>
+      <label class="l" for="f-audience">Who they are talking to <span>optional</span></label>
+      <input id="f-audience" data-k="audience" placeholder="e.g. first-year nursing students on their first VR placement">
+      <label class="l" for="f-greeting">Opening line <span>spoken when the conversation starts; leave empty to let the user speak first</span></label>
+      <textarea id="f-greeting" data-k="greeting" rows="2" placeholder="e.g. Hi, I'm Aina. Before we go in, let's go through hand hygiene together. Ready?"></textarea>
+    </div>
+
+    <div class="card">
+      <h2>Language</h2>
+      <p class="sub">The language they speak and listen in.</p>
+      <div class="opts" id="langOpts"></div>
+    </div>
+
+    <div class="card">
+      <h2>Knowledge bank</h2>
+      <p class="sub">What they know. Type or paste text, or upload documents (PDF, Word, text, Markdown, CSV). Only the text is kept; check it after uploading, especially for scanned PDFs, which have no text.</p>
+      <div class="opts" id="kmodeOpts">
+        <label class="opt"><input type="radio" name="kmode" value="guided"><span>Mainly from the knowledge<small>Uses it first; can explain with general knowledge</small></span></label>
+        <label class="opt"><input type="radio" name="kmode" value="strict"><span>Only from the knowledge<small>Won't answer anything that isn't in it</small></span></label>
+      </div>
+      <label class="l" for="f-unknownReply">When they don't know <span>what they say instead of guessing</span></label>
+      <input id="f-unknownReply" data-k="unknownReply">
+      <div id="kList"></div>
+      <div class="drop" id="drop">
+        Drop files here, or
+        <button class="small" id="uploadBtn">Upload files</button>
+        <button class="small" id="addTextBtn">+ Add text</button>
+        <input type="file" id="fileIn" multiple class="hidden" accept=".pdf,.docx,.txt,.md,.markdown,.csv,.json,.html,.htm">
+      </div>
+      <div class="meter" id="kMeter"></div>
+    </div>
+
+    <div class="card">
+      <h2>Rules and boundaries</h2>
+      <p class="sub">Things they must always or never do. One per line works well.</p>
+      <textarea id="f-rules" data-k="rules" rows="5" placeholder="e.g.&#10;Never give real medical advice; this is a training scenario.&#10;Don't give the answer straight away; give a hint first.&#10;If the student is rude, stay calm and professional.&#10;Keep the conversation about the scenario."></textarea>
+    </div>
+
+    <div class="card">
+      <h2>Voice</h2>
+      <p class="sub">How they sound. Server voices come from the text-to-speech model on your agent server; the browser voice is a fallback that varies by device.</p>
+      <div class="opts">
+        <label class="opt"><input type="radio" name="vprov" value="server"><span>Server voice<small>Same natural voice on every headset</small></span></label>
+        <label class="opt"><input type="radio" name="vprov" value="browser"><span>Browser voice<small>No voice server needed; quality varies</small></span></label>
+      </div>
+      <div class="row">
+        <div id="serverVoiceBox"><label class="l" for="f-vname">Voice name <span>as your voice server calls it</span></label><input id="f-vname" list="voiceList" autocomplete="off"><datalist id="voiceList"></datalist></div>
+        <div id="browserVoiceBox"><label class="l" for="f-bvoice">Browser voice <span>on this computer</span></label><select id="f-bvoice"></select></div>
+      </div>
+      <label class="l" for="f-speed">Speed</label>
+      <div class="slider"><input type="range" id="f-speed" min="0.6" max="1.5" step="0.05"><output id="o-speed"></output></div>
+      <div style="margin-top:10px"><button class="small" id="previewBtn">▶ Preview voice</button> <span class="note" id="previewNote"></span></div>
+    </div>
+
+    <div class="card">
+      <h2>AI settings</h2>
+      <p class="sub">How the chat model behaves.</p>
+      <label class="l" for="f-temp">Temperature <span>how varied the replies are</span></label>
+      <div class="slider"><input type="range" id="f-temp" min="0" max="1.2" step="0.05"><output id="o-temp"></output></div>
+      <div class="scale"><span>Consistent, sticks to the script</span><span>Natural</span><span>Creative, less predictable</span></div>
+      <div class="row">
+        <div><label class="l" for="f-len">Reply length</label><select id="f-len"></select></div>
+        <div><label class="l" for="f-mem">Memory <span>turns remembered</span></label><input type="number" id="f-mem" min="1" max="50"></div>
+      </div>
+      <details style="margin-top:12px"><summary class="note" style="cursor:pointer">Advanced</summary>
+        <div class="row">
+          <div><label class="l" for="f-budget">Knowledge per reply <span>characters</span></label><input type="number" id="f-budget" min="1000" max="60000" step="500"></div>
+          <div><label class="l" for="f-model">Model name <span>empty = server default</span></label><input id="f-model" placeholder="server default"></div>
+        </div>
+        <p class="note">If the knowledge bank is bigger than "knowledge per reply", only the passages that best match what the user just said are sent with each question. Raise it if your model has a large context window; lower it for faster replies.</p>
+      </details>
+    </div>
+
+    <div class="footer">
+      <button class="primary" id="saveBtn">Save</button>
+      <button id="dupBtn">Duplicate</button>
+      <button id="exportBtn">Export file</button>
+      <button class="danger" id="delBtn">Delete</button>
+      <span class="msg" id="saveMsg"></span>
+    </div>
+  </div>
+
+  <!-- right -->
+  <div class="right">
+    <div class="card">
+      <h2>Headset link</h2>
+      <p class="sub">Open this in the VR app's browser panel. Save first.</p>
+      <div class="linkBox"><input id="linkOut" readonly><button class="small" id="copyBtn">Copy</button><button class="small" id="openBtn">Open</button></div>
+      <label class="note" style="display:flex;gap:6px;align-items:center;margin-top:8px"><input type="checkbox" id="linkKey"> Put the access key in the link</label>
+      <label class="note" style="display:flex;gap:6px;align-items:center"><input type="checkbox" id="linkAuto"> Start without the Start button (for the VR panel)</label>
+    </div>
+
+    <div class="card">
+      <h2>Test by text</h2>
+      <p class="sub">Uses the unsaved settings. Shows which knowledge was used.</p>
+      <div id="chatLog"></div>
+      <div class="chatIn"><input id="chatIn" placeholder="Ask something…" autocomplete="off"><button class="primary" id="chatSend">Send</button></div>
+      <div style="margin-top:6px"><button class="small" id="chatReset">Start over</button></div>
+    </div>
+
+    <div class="card">
+      <details><summary style="cursor:pointer;font-weight:600">Instructions the AI receives</summary>
+        <p class="note">Built from the fields on the left, with the knowledge passages for the last test question.</p>
+        <pre class="prompt" id="promptOut"></pre>
+      </details>
+    </div>
+  </div>
+</div>
+
+<div class="modal hidden" id="setModal">
+  <div class="card">
+    <h2>Server settings</h2>
+    <p class="sub">The agent server stores agents for all headsets and connects to your speech and chat models. Leave the address empty to keep agents in this browser only (test mode, no AI).</p>
+    <label class="l" for="s-server">Server address</label>
+    <input id="s-server" placeholder="https://your-server:8787">
+    <label class="l" for="s-admin">Admin key <span>needed to save agents, if the server has one</span></label>
+    <input id="s-admin" type="password" autocomplete="off">
+    <label class="l" for="s-access">Access key <span>what headsets use, if the server has one</span></label>
+    <input id="s-access" type="password" autocomplete="off">
+    <div style="display:flex;gap:8px;margin-top:16px;justify-content:flex-end"><button id="s-cancel">Cancel</button><button class="primary" id="s-save">Save and reload</button></div>
+  </div>
+</div>
+<div id="toast"></div>
+<script type="module" src="js/builder.js"></script>
+</body>
+</html>
